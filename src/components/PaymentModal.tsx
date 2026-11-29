@@ -16,6 +16,7 @@ import {
   FileText
 } from 'lucide-react';
 import { formatRupiah, formatNominalDots, parseNominalDots } from '../services/escposService';
+import { vfdDisplay } from '../services/vfdDisplayService';
 import { db } from '../db';
 import type { Customer } from '../types';
 import { syncService } from '../services/syncService';
@@ -25,7 +26,8 @@ import {
   MAX_EMPLOYEE_ALLOWANCE,
   clampEmployeeBalance,
   parseEmployeeMeta,
-  isCustomerCardBlocked
+  isCustomerCardBlocked,
+  isCooperativeStore
 } from '../utils/customerAccess';
 
 interface PaymentModalProps {
@@ -109,9 +111,16 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
     return true;
   };
 
+  const isCoopStore = isCooperativeStore();
+
+  useEffect(() => {
+    if (!isOpen) return;
+    vfdDisplay.showPaymentPreview(grandTotal, cashGiven, paymentMethod);
+  }, [isOpen, grandTotal, cashGiven, paymentMethod]);
+
   useEffect(() => {
     if (isOpen) {
-      setPaymentMethod(memberId ? 'SALDO' : 'CASH');
+      setPaymentMethod(isCoopStore && memberId ? 'SALDO' : 'CASH');
       setCashGiven(grandTotal);
       setDpGiven(0);
       setNotes('');
@@ -312,7 +321,7 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
           {/* Payment Method Selector */}
           <div>
             <label className="text-xs font-bold text-[#5c3c26] mb-1.5 block">Metode Pembayaran</label>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className={`grid grid-cols-2 ${isCoopStore ? 'sm:grid-cols-5' : 'sm:grid-cols-4'} gap-2`}>
               <button
                 type="button"
                 onClick={() => {
@@ -330,21 +339,23 @@ export const PaymentModal: React.FC<PaymentModalProps> = ({
                 <span>TUNAI</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  setPaymentMethod('SALDO');
-                  setCashGiven(grandTotal);
-                }}
-                className={`flex flex-col items-center justify-center p-2.5 rounded-2xl border text-xs font-bold transition-all active:scale-95 ${
-                  paymentMethod === 'SALDO'
-                    ? 'bg-emerald-700 text-white border-emerald-700 shadow-md shadow-emerald-700/20'
-                    : 'bg-white text-emerald-800 border-emerald-300 hover:bg-emerald-50'
-                }`}
-              >
-                <Wallet className="w-5 h-5 mb-1 text-emerald-600" />
-                <span>SALDO</span>
-              </button>
+              {isCoopStore && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPaymentMethod('SALDO');
+                    setCashGiven(grandTotal);
+                  }}
+                  className={`flex flex-col items-center justify-center p-2.5 rounded-2xl border text-xs font-bold transition-all active:scale-95 ${
+                    paymentMethod === 'SALDO'
+                      ? 'bg-emerald-700 text-white border-emerald-700 shadow-md shadow-emerald-700/20'
+                      : 'bg-white text-emerald-800 border-emerald-300 hover:bg-emerald-50'
+                  }`}
+                >
+                  <Wallet className="w-5 h-5 mb-1 text-emerald-600" />
+                  <span>SALDO</span>
+                </button>
+              )}
 
               <button
                 type="button"

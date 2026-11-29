@@ -645,6 +645,14 @@ export function getStoreClusterId(storeId?: string | null): string {
 }
 
 /**
+ * Mengecek apakah toko yang sedang aktif adalah toko Koperasi Karyawan (menggunakan sistem Kartu Karyawan, Afdeling & Kuota Bulanan)
+ */
+export function isCooperativeStore(storeId?: string | null): boolean {
+  const resolved = normalizeStoreId(storeId || getCurrentActiveStoreId());
+  return getStoreClusterId(resolved) === 'cluster-koperasi-msl' || resolved.startsWith('store-koperasimsl');
+}
+
+/**
  * Mengambil daftar toko/cabang yang hanya satu cluster dengan toko aktif.
  */
 export function getStoresForCluster(activeStoreId?: string | null): RegisteredStoreInfo[] {

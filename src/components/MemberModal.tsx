@@ -67,6 +67,7 @@ import {
   renameCustomEmployeeAfdeling,
   deleteCustomEmployeeAfdeling,
   buildEmployeeLocationAddress,
+  isCooperativeStore,
   type CustomerAccessScope,
 } from '../utils/customerAccess';
 import { CustomerBranchBadge, CustomerBranchFields } from './CustomerBranchFields';
@@ -98,6 +99,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
 
   // Cooperative multi-branch state
   const activeStoreId = getCurrentActiveStoreId();
+  const isCoopStore = isCooperativeStore(activeStoreId);
   const [storesList, setStoresList] = useState<RegisteredStoreInfo[]>(() => getStoresForCluster(activeStoreId));
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
   const [memberTypeFilter, setMemberTypeFilter] = useState<'ALL' | 'KARYAWAN' | 'MEMBER'>('ALL');
@@ -258,7 +260,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     const meta = parseEmployeeMeta(m);
     setStoresList(getStoresForCluster(activeStoreId));
     setEditingMember(m);
-    setEditType((m.type as any) || 'KARYAWAN');
+    setEditType(isCoopStore ? ((m.type as any) || 'KARYAWAN') : 'MEMBER');
     setEditCode(m.code || m.id);
     setEditName(m.name);
     setEditPhone(m.phone && m.phone !== '-' ? m.phone : '');
@@ -282,8 +284,8 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     setStoresList(getStoresForCluster(activeStoreId));
     setShowAddForm(true);
     setEditingMember(null);
-    setNewType('KARYAWAN');
-    setNewCode(`KOP-${String(members.length + 1).padStart(3, '0')}`);
+    setNewType(isCoopStore ? 'KARYAWAN' : 'MEMBER');
+    setNewCode(isCoopStore ? `KOP-${String(members.length + 1).padStart(3, '0')}` : `PLG-${String(members.length + 1).padStart(3, '0')}`);
     setNewName('');
     setNewPhone('');
     setNewAddress('');
@@ -293,7 +295,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     setNewCreditLimit(1500000);
     setNewAllowance(2000000);
     setNewInitialDeposit(2000000);
-    setNewNotes('Karyawan Koperasi');
+    setNewNotes(isCoopStore ? 'Karyawan Koperasi' : '');
     setNewStoreId(getCurrentActiveStoreId());
     setNewAccessScope('ALL_STORES');
     setDeleteConfirmId(null);
@@ -581,19 +583,21 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       const cleanJob = editJobCode.trim();
       const cleanStatus = editEmpStatus.trim();
 
-      addCustomEmployeeUnit(cleanUnit);
-      addCustomEmployeeAfdeling(cleanAfd);
-      setLocationVersion((v) => v + 1);
+      if (isCoopStore) {
+        addCustomEmployeeUnit(cleanUnit);
+        addCustomEmployeeAfdeling(cleanAfd);
+        setLocationVersion((v) => v + 1);
+      }
 
       const resolvedAddress =
-        editType === 'KARYAWAN'
+        isCoopStore && editType === 'KARYAWAN'
           ? buildEmployeeLocationAddress({
               unit_profile: cleanUnit,
               afdeling: cleanAfd,
               job_code: cleanJob,
               emp_status: cleanStatus,
             })
-          : formatCustomerAddressDisplay(editAddress.trim() || `${cleanUnit} • Afd ${cleanAfd}`);
+          : formatCustomerAddressDisplay(editAddress.trim() || '-');
 
       const jobWithStatus = cleanJob
         ? `${cleanJob}${cleanStatus && cleanStatus !== '-' && !cleanJob.includes(`(${cleanStatus})`) ? ` (${cleanStatus})` : ''}`
@@ -601,7 +605,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       const autoEmployeeNotes = `${cleanUnit} | Afdeling ${cleanAfd}${jobWithStatus ? ` | ${jobWithStatus}` : ''}`;
       const isOldAutoNotes = !editNotes.trim() || /afdeling\s+/i.test(editNotes) || /\|\s*afd/i.test(editNotes);
       const resolvedNotes =
-        editType === 'KARYAWAN'
+        isCoopStore && editType === 'KARYAWAN'
           ? (isOldAutoNotes ? autoEmployeeNotes : editNotes.trim())
           : editNotes.trim();
 
@@ -641,7 +645,9 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       showToast(
         isBranchMoved
           ? `Mutasi berhasil: "${updatedMember.name}" dipindahkan ke ${getStoreDisplayName(targetStoreId)}!`
-          : `Data & Lokasi (${cleanUnit} • Afd ${cleanAfd}) untuk "${updatedMember.name}" berhasil disimpan!`
+          : isCoopStore
+            ? `Data & Lokasi (${cleanUnit} • Afd ${cleanAfd}) untuk "${updatedMember.name}" berhasil disimpan!`
+            : `Data pelanggan "${updatedMember.name}" berhasil disimpan!`
       );
     } catch (err) {
       console.error('Gagal menyimpan perubahan pelanggan:', err);
@@ -656,44 +662,46 @@ export const MemberModal: React.FC<MemberModalProps> = ({
 
     try {
       const newId = `cust-${Date.now()}`;
-      const finalCode = newCode.trim() || `KOP-${String(members.length + 1).padStart(3, '0')}`;
+      const finalCode = newCode.trim() || (isCoopStore ? `KOP-${String(members.length + 1).padStart(3, '0')}` : `PLG-${String(members.length + 1).padStart(3, '0')}`);
       const targetStoreId = normalizeStoreId(newStoreId);
       const cleanUnit = (newUnitProfile || 'MSL INTI-1').trim().toUpperCase();
       const cleanAfd = (newAfdeling || 'UMUM').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
       const cleanJob = newJobCode.trim();
 
-      addCustomEmployeeUnit(cleanUnit);
-      addCustomEmployeeAfdeling(cleanAfd);
-      setLocationVersion((v) => v + 1);
+      if (isCoopStore) {
+        addCustomEmployeeUnit(cleanUnit);
+        addCustomEmployeeAfdeling(cleanAfd);
+        setLocationVersion((v) => v + 1);
+      }
 
       const resolvedAddress =
-        newType === 'KARYAWAN'
+        isCoopStore && newType === 'KARYAWAN'
           ? buildEmployeeLocationAddress({
               unit_profile: cleanUnit,
               afdeling: cleanAfd,
               job_code: cleanJob,
             })
-          : (newAddress.trim() || `${cleanUnit} • Afd ${cleanAfd}`);
+          : (newAddress.trim() || '-');
 
       const newMember: Customer = {
         id: newId,
         store_id: targetStoreId,
         store_name: getStoreDisplayName(targetStoreId),
         access_scope: normalizeAccessScope(newAccessScope),
-        type: newType,
+        type: isCoopStore ? newType : 'MEMBER',
         code: finalCode,
         name: newName.trim(),
         phone: newPhone.trim() || '-',
         address: resolvedAddress,
-        unit_profile: newType === 'KARYAWAN' ? cleanUnit : undefined,
-        afdeling: newType === 'KARYAWAN' ? cleanAfd : undefined,
-        job_code: newType === 'KARYAWAN' ? (cleanJob || '-') : undefined,
+        unit_profile: isCoopStore && newType === 'KARYAWAN' ? cleanUnit : undefined,
+        afdeling: isCoopStore && newType === 'KARYAWAN' ? cleanAfd : undefined,
+        job_code: isCoopStore && newType === 'KARYAWAN' ? (cleanJob || '-') : undefined,
         credit_limit: Number(newCreditLimit) || 0,
         current_debt: 0,
-        monthly_allowance: newType === 'KARYAWAN' ? Math.min(2000000, Math.max(0, Number(newAllowance) || 2000000)) : undefined,
-        deposit_balance: newType === 'KARYAWAN' ? Math.min(2000000, Math.max(0, Number(newInitialDeposit) || 2000000)) : 0,
-        last_allowance_reset: newType === 'KARYAWAN' ? new Date().toISOString().slice(0, 7) : undefined,
-        notes: newNotes.trim() || (newType === 'KARYAWAN' ? `${cleanUnit} | Afdeling ${cleanAfd}${cleanJob ? ` | ${cleanJob}` : ''}` : ''),
+        monthly_allowance: isCoopStore && newType === 'KARYAWAN' ? Math.min(2000000, Math.max(0, Number(newAllowance) || 2000000)) : undefined,
+        deposit_balance: isCoopStore && newType === 'KARYAWAN' ? Math.min(2000000, Math.max(0, Number(newInitialDeposit) || 2000000)) : 0,
+        last_allowance_reset: isCoopStore && newType === 'KARYAWAN' ? new Date().toISOString().slice(0, 7) : undefined,
+        notes: newNotes.trim() || (isCoopStore && newType === 'KARYAWAN' ? `${cleanUnit} | Afdeling ${cleanAfd}${cleanJob ? ` | ${cleanJob}` : ''}` : ''),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
@@ -702,7 +710,9 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       setMembers((prev) => [newMember, ...prev.filter((m) => m.id !== newMember.id)]);
       setShowAddForm(false);
       showToast(`${newMember.type === 'KARYAWAN' ? 'Karyawan' : 'Pelanggan'} "${newMember.name}" (${getStoreDisplayName(targetStoreId)}) berhasil didaftarkan!`);
-      setSelectedMemberForCard(newMember);
+      if (isCoopStore) {
+        setSelectedMemberForCard(newMember);
+      }
     } catch (err) {
       console.error('Gagal menambah pelanggan baru:', err);
       showToast('Gagal menambahkan pelanggan.');
@@ -1083,106 +1093,110 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               ]}
             />
 
-            {/* Filter Jenis: Karyawan vs Member Biasa */}
-            <CustomSelect
-              value={memberTypeFilter}
-              onChange={(val) => {
-                setMemberTypeFilter(val as any);
-                setVisibleLimit(150);
-              }}
-              size="sm"
-              variant="emerald"
-              title="Filter Anggota: Karyawan Koperasi atau Member Umum"
-              className="min-w-[215px]"
-              options={[
-                { value: 'ALL', label: `Semua Anggota (${members.length})` },
-                {
-                  value: 'KARYAWAN',
-                  label: `👔 Karyawan (${members.filter((m) => m.type === 'KARYAWAN').length})`,
-                },
-                {
-                  value: 'MEMBER',
-                  label: `🛒 Member Biasa (${members.filter((m) => m.type !== 'KARYAWAN').length})`,
-                },
-              ]}
-            />
+            {/* Fitur Khusus Koperasi Karyawan (Hanya tampil di Koperasi MSL) */}
+            {isCoopStore && (
+              <>
+                <CustomSelect
+                  value={memberTypeFilter}
+                  onChange={(val) => {
+                    setMemberTypeFilter(val as any);
+                    setVisibleLimit(150);
+                  }}
+                  size="sm"
+                  variant="emerald"
+                  title="Filter Anggota: Karyawan Koperasi atau Member Umum"
+                  className="min-w-[215px]"
+                  options={[
+                    { value: 'ALL', label: `Semua Anggota (${members.length})` },
+                    {
+                      value: 'KARYAWAN',
+                      label: `👔 Karyawan (${members.filter((m) => m.type === 'KARYAWAN').length})`,
+                    },
+                    {
+                      value: 'MEMBER',
+                      label: `🛒 Member Biasa (${members.filter((m) => m.type !== 'KARYAWAN').length})`,
+                    },
+                  ]}
+                />
 
-            {unitAfdOptions.length > 0 && (
-              <CustomSelect
-                value={unitAfdFilter}
-                onChange={(val) => {
-                  setUnitAfdFilter(val);
-                  setVisibleLimit(150);
-                }}
-                size="sm"
-                title="Filter Unit Kebun & Afdeling Actual"
-                className="min-w-[205px] max-w-[250px]"
-                options={[
-                  { value: 'ALL', label: 'Semua Lokasi / Afdeling' },
-                  ...unitAfdOptions,
-                ]}
-              />
+                {unitAfdOptions.length > 0 && (
+                  <CustomSelect
+                    value={unitAfdFilter}
+                    onChange={(val) => {
+                      setUnitAfdFilter(val);
+                      setVisibleLimit(150);
+                    }}
+                    size="sm"
+                    title="Filter Unit Kebun & Afdeling Actual"
+                    className="min-w-[205px] max-w-[250px]"
+                    options={[
+                      { value: 'ALL', label: 'Semua Lokasi / Afdeling' },
+                      ...unitAfdOptions,
+                    ]}
+                  />
+                )}
+
+                {/* Tombol Kelola & Tambah Lokasi / Afdeling Actual */}
+                <button
+                  type="button"
+                  onClick={() => setShowLocationManagerModal(true)}
+                  className="px-3 py-1.5 bg-[#7c4e2f] hover:bg-[#633e26] text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95"
+                  title="Tambah & Edit Daftar Lokasi Unit dan Afdeling Actual (BIBITAN, SECURITY SITE, TANGKOS, INFRA, WORKSHOP, dll)"
+                >
+                  <MapPin className="w-3.5 h-3.5 text-amber-200" />
+                  <span>📍 Kelola Lokasi & Afdeling</span>
+                </button>
+
+                {/* Tombol Bagikan Link Portal Kartu HP Karyawan */}
+                <button
+                  type="button"
+                  onClick={() => setShowSharePortalModal(true)}
+                  className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95"
+                  title="Buka Link Portal Kartu HP untuk Karyawan"
+                >
+                  <Smartphone className="w-3.5 h-3.5 text-emerald-200" />
+                  <span>📱 Link Kartu HP</span>
+                </button>
+
+                {/* Tombol Cetak Kartu Fisik Massal untuk Karyawan Tanpa HP */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPrintBatchIndex(0);
+                    setShowBatchPrintModal(true);
+                  }}
+                  className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95"
+                  title="Cetak Kartu Belanja Fisik (Kertas A4 / Laminating) untuk Karyawan yang Tidak Punya HP"
+                >
+                  <Printer className="w-3.5 h-3.5 text-indigo-200" />
+                  <span>🖨️ Cetak Kartu Fisik (Tanpa HP)</span>
+                </button>
+
+                {/* Tombol Pulihkan Saldo dari Transaksi (Atasi Salah Reset) */}
+                <button
+                  type="button"
+                  onClick={handleRestoreAllBalancesFromTrx}
+                  disabled={isResettingAll}
+                  className="px-3 py-1.5 bg-sky-700 hover:bg-sky-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95 disabled:opacity-50"
+                  title="Pulihkan / hitung ulang sisa saldo seluruh karyawan dari nota transaksi bulan ini (Atasi salah klik Reset)"
+                >
+                  <RotateCcw className={`w-3.5 h-3.5 text-sky-200 ${isResettingAll ? 'animate-spin' : ''}`} />
+                  <span>🛠️ Pulihkan Saldo</span>
+                </button>
+
+                {/* Tombol Reset Kuota Bulanan Semua Karyawan */}
+                <button
+                  type="button"
+                  onClick={handleResetAllEmployees}
+                  disabled={isResettingAll}
+                  className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95 disabled:opacity-50"
+                  title="Reset saldo kuota seluruh karyawan menjadi Rp 2.000.000 (Wajib ketik RESET)"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 text-amber-200 ${isResettingAll ? 'animate-spin' : ''}`} />
+                  <span>{isResettingAll ? 'Memproses...' : '🔄 Reset Saldo Rp 2 Jt'}</span>
+                </button>
+              </>
             )}
-
-            {/* Tombol Kelola & Tambah Lokasi / Afdeling Actual */}
-            <button
-              type="button"
-              onClick={() => setShowLocationManagerModal(true)}
-              className="px-3 py-1.5 bg-[#7c4e2f] hover:bg-[#633e26] text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95"
-              title="Tambah & Edit Daftar Lokasi Unit dan Afdeling Actual (BIBITAN, SECURITY SITE, TANGKOS, INFRA, WORKSHOP, dll)"
-            >
-              <MapPin className="w-3.5 h-3.5 text-amber-200" />
-              <span>📍 Kelola Lokasi & Afdeling</span>
-            </button>
-
-            {/* Tombol Bagikan Link Portal Kartu HP Karyawan */}
-            <button
-              type="button"
-              onClick={() => setShowSharePortalModal(true)}
-              className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95"
-              title="Buka Link Portal Kartu HP untuk Karyawan"
-            >
-              <Smartphone className="w-3.5 h-3.5 text-emerald-200" />
-              <span>📱 Link Kartu HP</span>
-            </button>
-
-            {/* Tombol Cetak Kartu Fisik Massal untuk Karyawan Tanpa HP */}
-            <button
-              type="button"
-              onClick={() => {
-                setPrintBatchIndex(0);
-                setShowBatchPrintModal(true);
-              }}
-              className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95"
-              title="Cetak Kartu Belanja Fisik (Kertas A4 / Laminating) untuk Karyawan yang Tidak Punya HP"
-            >
-              <Printer className="w-3.5 h-3.5 text-indigo-200" />
-              <span>🖨️ Cetak Kartu Fisik (Tanpa HP)</span>
-            </button>
-
-            {/* Tombol Pulihkan Saldo dari Transaksi (Atasi Salah Reset) */}
-            <button
-              type="button"
-              onClick={handleRestoreAllBalancesFromTrx}
-              disabled={isResettingAll}
-              className="px-3 py-1.5 bg-sky-700 hover:bg-sky-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95 disabled:opacity-50"
-              title="Pulihkan / hitung ulang sisa saldo seluruh karyawan dari nota transaksi bulan ini (Atasi salah klik Reset)"
-            >
-              <RotateCcw className={`w-3.5 h-3.5 text-sky-200 ${isResettingAll ? 'animate-spin' : ''}`} />
-              <span>🛠️ Pulihkan Saldo</span>
-            </button>
-
-            {/* Tombol Reset Kuota Bulanan Semua Karyawan */}
-            <button
-              type="button"
-              onClick={handleResetAllEmployees}
-              disabled={isResettingAll}
-              className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95 disabled:opacity-50"
-              title="Reset saldo kuota seluruh karyawan menjadi Rp 2.000.000 (Wajib ketik RESET)"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 text-amber-200 ${isResettingAll ? 'animate-spin' : ''}`} />
-              <span>{isResettingAll ? 'Memproses...' : '🔄 Reset Saldo Rp 2 Jt'}</span>
-            </button>
           </div>
 
           {/* Right: Search Input & Add Button */}
@@ -1193,7 +1207,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari nama, NIK/kode, no. HP..."
+                placeholder={isCoopStore ? "Cari nama, NIK/kode, no. HP..." : "Cari nama pelanggan, kode, no. HP..."}
                 className="w-full pl-9 pr-3 py-1.5 rounded-xl border border-[#dfcebe] text-xs focus:border-[#7c4e2f] focus:ring-2 focus:ring-[#7c4e2f]/20 bg-white font-medium"
               />
             </div>
@@ -1209,7 +1223,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               className="px-3.5 py-1.5 bg-[#96633b] hover:bg-[#83532e] text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all whitespace-nowrap"
             >
               <Plus className="w-4 h-4" />
-              <span>{showAddForm ? 'Tutup Form' : '+ Karyawan / Member'}</span>
+              <span>{showAddForm ? 'Tutup Form' : isCoopStore ? '+ Karyawan / Member' : '+ Tambah Pelanggan'}</span>
             </button>
           </div>
         </div>
@@ -1234,71 +1248,79 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 </button>
               </div>
 
-              {/* Pilihan Jenis Anggota */}
-              <div className="p-2.5 bg-white border border-[#e5d0be] rounded-xl flex items-center gap-4 text-xs font-bold">
-                <span className="text-[#543c2e]">Tipe Akun:</span>
-                <label className="flex items-center space-x-1.5 cursor-pointer text-emerald-800">
-                  <input
-                    type="radio"
-                    name="new_member_type"
-                    value="KARYAWAN"
-                    checked={newType === 'KARYAWAN'}
-                    onChange={() => setNewType('KARYAWAN')}
-                    className="accent-emerald-700"
-                  />
-                  <span>👔 Karyawan Koperasi (Plafon Rp 2 Jt/Bulan)</span>
-                </label>
-                <label className="flex items-center space-x-1.5 cursor-pointer text-[#543c2e]">
-                  <input
-                    type="radio"
-                    name="new_member_type"
-                    value="MEMBER"
-                    checked={newType === 'MEMBER'}
-                    onChange={() => setNewType('MEMBER')}
-                    className="accent-[#7c4e2f]"
-                  />
-                  <span>🛒 Pelanggan Biasa / Member Toko</span>
-                </label>
-              </div>
+              {/* Pilihan Jenis Anggota (Khusus Koperasi) */}
+              {isCoopStore && (
+                <div className="p-2.5 bg-white border border-[#e5d0be] rounded-xl flex items-center gap-4 text-xs font-bold">
+                  <span className="text-[#543c2e]">Tipe Akun:</span>
+                  <label className="flex items-center space-x-1.5 cursor-pointer text-emerald-800">
+                    <input
+                      type="radio"
+                      name="new_member_type"
+                      value="KARYAWAN"
+                      checked={newType === 'KARYAWAN'}
+                      onChange={() => setNewType('KARYAWAN')}
+                      className="accent-emerald-700"
+                    />
+                    <span>👔 Karyawan Koperasi (Plafon Rp 2 Jt/Bulan)</span>
+                  </label>
+                  <label className="flex items-center space-x-1.5 cursor-pointer text-[#543c2e]">
+                    <input
+                      type="radio"
+                      name="new_member_type"
+                      value="MEMBER"
+                      checked={newType === 'MEMBER'}
+                      onChange={() => setNewType('MEMBER')}
+                      className="accent-[#7c4e2f]"
+                    />
+                    <span>🛒 Pelanggan Biasa / Member Toko</span>
+                  </label>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                 <div>
-                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">NIK / Kode Member *:</label>
+                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">
+                    {isCoopStore ? 'NIK / Kode Member *:' : 'Kode Pelanggan *:'}
+                  </label>
                   <input
                     type="text"
                     value={newCode}
                     onChange={(e) => setNewCode(e.target.value)}
-                    placeholder="contoh: NIK-10023 / KOP-001"
+                    placeholder={isCoopStore ? "contoh: NIK-10023 / KOP-001" : "contoh: PLG-001"}
                     className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-mono font-bold focus:border-[#7c4e2f]"
                     required
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Nama Lengkap *:</label>
+                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">
+                    {isCoopStore ? 'Nama Lengkap *:' : 'Nama Pelanggan / Toko *:'}
+                  </label>
                   <input
                     type="text"
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Nama lengkap karyawan..."
+                    placeholder={isCoopStore ? "Nama lengkap karyawan..." : "Nama pelanggan / toko grosir..."}
                     className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-bold focus:border-[#7c4e2f]"
                     required
                   />
                 </div>
                 <div>
-                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">No. WhatsApp / HP (Untuk Login Portal HP) *:</label>
+                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">
+                    {isCoopStore ? 'No. WhatsApp / HP (Untuk Login Portal HP) *:' : 'No. WhatsApp / Telepon:'}
+                  </label>
                   <input
                     type="tel"
                     value={newPhone}
                     onChange={(e) => setNewPhone(e.target.value)}
                     placeholder="0812xxxx"
                     className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-mono focus:border-[#7c4e2f]"
-                    required
+                    required={isCoopStore}
                   />
                 </div>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                {newType === 'KARYAWAN' ? (
+                {isCoopStore && newType === 'KARYAWAN' ? (
                   <>
                     <div>
                       <label className="text-[11px] font-bold text-emerald-800 block mb-1">Plafon Kuota Bulanan (Maks Rp 2 Juta):</label>
@@ -1326,32 +1348,47 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                     </div>
                   </>
                 ) : (
-                  <div>
-                    <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Plafon Limit Piutang Kasir (Rp):</label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatNominalDots(newCreditLimit)}
-                      onChange={(e) => setNewCreditLimit(parseNominalDots(e.target.value))}
-                      placeholder="1.000.000"
-                      className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-mono font-bold focus:border-[#7c4e2f]"
-                    />
-                  </div>
+                  <>
+                    <div>
+                      <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Alamat Domisili / Toko Pelanggan:</label>
+                      <input
+                        type="text"
+                        value={newAddress}
+                        onChange={(e) => setNewAddress(e.target.value)}
+                        placeholder="Alamat rumah / toko pelanggan..."
+                        className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium focus:border-[#7c4e2f]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Plafon Limit Piutang / Bon (Rp):</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={formatNominalDots(newCreditLimit)}
+                        onChange={(e) => setNewCreditLimit(parseNominalDots(e.target.value))}
+                        placeholder="1.000.000"
+                        className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-mono font-bold focus:border-[#7c4e2f]"
+                      />
+                    </div>
+                  </>
                 )}
                 <div>
-                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Departemen / Divisi / Catatan:</label>
+                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">
+                    {isCoopStore ? 'Departemen / Divisi / Catatan:' : 'Catatan Pelanggan (Opsional):'}
+                  </label>
                   <input
                     type="text"
                     value={newNotes}
                     onChange={(e) => setNewNotes(e.target.value)}
-                    placeholder="Divisi Operasional / Staff..."
+                    placeholder={isCoopStore ? "Divisi Operasional / Staff..." : "Pelanggan grosir / langganan..."}
                     className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium focus:border-[#7c4e2f]"
                   />
                 </div>
               </div>
 
-              {/* Seksi Lokasi Unit & Afdeling Actual (Pendaftaran Baru) */}
-              <div className="p-3 bg-white border border-[#dfcebe] rounded-xl space-y-2.5 text-xs">
+              {/* Seksi Lokasi Unit & Afdeling Actual (Khusus Koperasi) */}
+              {isCoopStore && (
+                <div className="p-3 bg-white border border-[#dfcebe] rounded-xl space-y-2.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-extrabold text-[#543c2e] flex items-center gap-1.5">
                     <MapPin className="w-3.5 h-3.5 text-[#7c4e2f]" />
@@ -1449,6 +1486,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                   </div>
                 </div>
               </div>
+              )}
 
               <CustomerBranchFields
                 storeId={newStoreId}
@@ -1494,36 +1532,40 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 </button>
               </div>
 
-              {/* Tipe Akun Edit */}
-              <div className="p-2.5 bg-white border border-[#e5d0be] rounded-xl flex items-center gap-4 text-xs font-bold">
-                <span className="text-[#543c2e]">Tipe Akun:</span>
-                <label className="flex items-center space-x-1.5 cursor-pointer text-emerald-800">
-                  <input
-                    type="radio"
-                    name="edit_member_type"
-                    value="KARYAWAN"
-                    checked={editType === 'KARYAWAN'}
-                    onChange={() => setEditType('KARYAWAN')}
-                    className="accent-emerald-700"
-                  />
-                  <span>👔 Karyawan Koperasi</span>
-                </label>
-                <label className="flex items-center space-x-1.5 cursor-pointer text-[#543c2e]">
-                  <input
-                    type="radio"
-                    name="edit_member_type"
-                    value="MEMBER"
-                    checked={editType === 'MEMBER'}
-                    onChange={() => setEditType('MEMBER')}
-                    className="accent-[#7c4e2f]"
-                  />
-                  <span>🛒 Pelanggan Biasa / Toko</span>
-                </label>
-              </div>
+              {/* Tipe Akun Edit (Khusus Koperasi) */}
+              {isCoopStore && (
+                <div className="p-2.5 bg-white border border-[#e5d0be] rounded-xl flex items-center gap-4 text-xs font-bold">
+                  <span className="text-[#543c2e]">Tipe Akun:</span>
+                  <label className="flex items-center space-x-1.5 cursor-pointer text-emerald-800">
+                    <input
+                      type="radio"
+                      name="edit_member_type"
+                      value="KARYAWAN"
+                      checked={editType === 'KARYAWAN'}
+                      onChange={() => setEditType('KARYAWAN')}
+                      className="accent-emerald-700"
+                    />
+                    <span>👔 Karyawan Koperasi</span>
+                  </label>
+                  <label className="flex items-center space-x-1.5 cursor-pointer text-[#543c2e]">
+                    <input
+                      type="radio"
+                      name="edit_member_type"
+                      value="MEMBER"
+                      checked={editType === 'MEMBER'}
+                      onChange={() => setEditType('MEMBER')}
+                      className="accent-[#7c4e2f]"
+                    />
+                    <span>🛒 Pelanggan Biasa / Toko</span>
+                  </label>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
                 <div>
-                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">NIK / Kode Pelanggan:</label>
+                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">
+                    {isCoopStore ? 'NIK / Kode Pelanggan:' : 'Kode Pelanggan:'}
+                  </label>
                   <input
                     type="text"
                     value={editCode}
@@ -1554,7 +1596,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-                {editType === 'KARYAWAN' ? (
+                {isCoopStore && editType === 'KARYAWAN' ? (
                   <>
                     <div>
                       <label className="text-[11px] font-bold text-emerald-800 block mb-1">Plafon Kuota Bulanan (Maks Rp 2 Jt):</label>
@@ -1578,19 +1620,33 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                     </div>
                   </>
                 ) : (
-                  <div>
-                    <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Plafon Limit Piutang (Rp):</label>
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={formatNominalDots(editCreditLimit)}
-                      onChange={(e) => setEditCreditLimit(parseNominalDots(e.target.value))}
-                      className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-mono font-bold focus:border-[#7c4e2f]"
-                    />
-                  </div>
+                  <>
+                    <div>
+                      <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Alamat Domisili / Toko Pelanggan:</label>
+                      <input
+                        type="text"
+                        value={editAddress}
+                        onChange={(e) => setEditAddress(e.target.value)}
+                        placeholder="Alamat lengkap pelanggan..."
+                        className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium focus:border-[#7c4e2f]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Plafon Limit Piutang (Rp):</label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={formatNominalDots(editCreditLimit)}
+                        onChange={(e) => setEditCreditLimit(parseNominalDots(e.target.value))}
+                        className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-mono font-bold focus:border-[#7c4e2f]"
+                      />
+                    </div>
+                  </>
                 )}
                 <div>
-                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Departemen / Catatan Khusus:</label>
+                  <label className="text-[11px] font-bold text-[#543c2e] block mb-1">
+                    {isCoopStore ? 'Departemen / Catatan Khusus:' : 'Catatan Pelanggan:'}
+                  </label>
                   <input
                     type="text"
                     value={editNotes}
@@ -1601,7 +1657,8 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 </div>
               </div>
 
-              {/* Seksi Edit Lokasi Unit & Afdeling Actual */}
+              {/* Seksi Edit Lokasi Unit & Afdeling Actual (Khusus Koperasi) */}
+              {isCoopStore && (
               <div className="p-3 bg-white border border-[#dfcebe] rounded-xl space-y-2.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-extrabold text-[#543c2e] flex items-center gap-1.5">
@@ -1736,6 +1793,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                   </div>
                 </div>
               </div>
+              )}
 
               <CustomerBranchFields
                 storeId={editStoreId}
@@ -1747,15 +1805,17 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               />
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#eed7c4]">
-                <button
-                  type="button"
-                  onClick={() => setSelectedMemberForCard(editingMember)}
-                  className="px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all shadow-2xs"
-                  title="Lihat & Unduh Barcode Karyawan"
-                >
-                  <QrCode className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Lihat Barcode & Kartu</span>
-                </button>
+                {isCoopStore ? (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMemberForCard(editingMember)}
+                    className="px-3 py-1.5 bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-all shadow-2xs"
+                    title="Lihat & Unduh Barcode Karyawan"
+                  >
+                    <QrCode className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Lihat Barcode & Kartu</span>
+                  </button>
+                ) : <div />}
 
                 <div className="flex items-center space-x-2">
                   <button
@@ -1787,9 +1847,9 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                       <th className="py-3 px-4">Kode</th>
                       <th className="py-3 px-4">Nama Pelanggan</th>
                       <th className="py-3 px-4">Kontak & Alamat</th>
-                      <th className="py-3 px-4 text-right">Saldo Member</th>
+                      {isCoopStore && <th className="py-3 px-4 text-right">Saldo Member</th>}
                       <th className="py-3 px-4 text-right">Plafon Piutang</th>
-                      <th className="py-3 px-4 text-center">Aksi & Barcode</th>
+                      <th className="py-3 px-4 text-center">{isCoopStore ? 'Aksi & Barcode' : 'Aksi'}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#f0e4d7] font-medium">
@@ -1898,29 +1958,31 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                               )}
                             </td>
 
-                            {/* Saldo Member */}
-                            <td className="py-3 px-4 text-right whitespace-nowrap">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <div className="text-right">
-                                  <span className="tabular-nums font-extrabold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200 text-xs block">
-                                    {formatRupiah(Number(m.deposit_balance) || 0)}
-                                  </span>
-                                  {m.type === 'KARYAWAN' && (
-                                    <span className="text-[10px] text-emerald-700 font-semibold block mt-0.5 tabular-nums">
-                                      Plafon: {formatRupiah(m.monthly_allowance || 2000000)}/bln
+                            {/* Saldo Member (Khusus Koperasi) */}
+                            {isCoopStore && (
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  <div className="text-right">
+                                    <span className="tabular-nums font-extrabold text-emerald-800 bg-emerald-50 px-2.5 py-0.5 rounded-lg border border-emerald-200 text-xs block">
+                                      {formatRupiah(Number(m.deposit_balance) || 0)}
                                     </span>
-                                  )}
+                                    {m.type === 'KARYAWAN' && (
+                                      <span className="text-[10px] text-emerald-700 font-semibold block mt-0.5 tabular-nums">
+                                        Plafon: {formatRupiah(m.monthly_allowance || 2000000)}/bln
+                                      </span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setSelectedMemberForTopUp(m)}
+                                    className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-all active:scale-95 cursor-pointer"
+                                    title="Top Up Saldo Anggota"
+                                  >
+                                    <Wallet className="w-3.5 h-3.5" />
+                                  </button>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedMemberForTopUp(m)}
-                                  className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white shadow-2xs transition-all active:scale-95 cursor-pointer"
-                                  title="Top Up Saldo Anggota"
-                                >
-                                  <Wallet className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
+                              </td>
+                            )}
 
                             {/* Plafon Piutang */}
                             <td className="py-3 px-4 text-right tabular-nums font-bold text-[#332219] whitespace-nowrap">
@@ -2032,27 +2094,30 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                                     </>
                                   )}
 
-                                  {/* Tombol Top Up Saldo */}
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedMemberForTopUp(m)}
-                                    className="px-2.5 py-1.5 rounded-xl text-emerald-900 bg-emerald-100 hover:bg-emerald-200 transition-colors border border-emerald-300 shadow-2xs flex items-center gap-1 font-bold text-xs cursor-pointer"
-                                    title="Top Up Saldo Anggota"
-                                  >
-                                    <Wallet className="w-3.5 h-3.5 text-emerald-700" />
-                                    <span className="hidden md:inline">Top Up</span>
-                                  </button>
+                                  {/* Tombol Top Up & Kartu Barcode (Khusus Koperasi) */}
+                                  {isCoopStore && (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedMemberForTopUp(m)}
+                                        className="px-2.5 py-1.5 rounded-xl text-emerald-900 bg-emerald-100 hover:bg-emerald-200 transition-colors border border-emerald-300 shadow-2xs flex items-center gap-1 font-bold text-xs cursor-pointer"
+                                        title="Top Up Saldo Anggota"
+                                      >
+                                        <Wallet className="w-3.5 h-3.5 text-emerald-700" />
+                                        <span className="hidden md:inline">Top Up</span>
+                                      </button>
 
-                                  {/* Tombol Lihat & Cetak Kartu Member (QR & Barcode) */}
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedMemberForCard(m)}
-                                    className="px-2.5 py-1.5 rounded-xl text-emerald-800 bg-emerald-50 hover:bg-emerald-100 transition-colors border border-emerald-300 shadow-2xs flex items-center gap-1.5 font-bold text-xs"
-                                    title="Buat, Simpan Gambar Barcode (PNG) & Kirim ke WA Karyawan"
-                                  >
-                                    <QrCode className="w-3.5 h-3.5 text-emerald-700" />
-                                    <span className="hidden md:inline">Barcode & Kartu</span>
-                                  </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedMemberForCard(m)}
+                                        className="px-2.5 py-1.5 rounded-xl text-emerald-800 bg-emerald-50 hover:bg-emerald-100 transition-colors border border-emerald-300 shadow-2xs flex items-center gap-1.5 font-bold text-xs"
+                                        title="Buat, Simpan Gambar Barcode (PNG) & Kirim ke WA Karyawan"
+                                      >
+                                        <QrCode className="w-3.5 h-3.5 text-emerald-700" />
+                                        <span className="hidden md:inline">Barcode & Kartu</span>
+                                      </button>
+                                    </>
+                                  )}
 
                                   {/* Tombol Edit */}
                                   <button
@@ -2274,15 +2339,17 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                               </>
                             )}
 
-                            <button
-                              type="button"
-                              onClick={() => setSelectedMemberForCard(m)}
-                              className="px-2 py-1.5 rounded-xl text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 flex items-center gap-1 font-bold text-xs shadow-2xs"
-                              title="Buat, Simpan Gambar Barcode (PNG) & Kirim ke WA Karyawan"
-                            >
-                              <QrCode className="w-3.5 h-3.5 text-emerald-700" />
-                              <span>Kartu</span>
-                            </button>
+                            {isCoopStore && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedMemberForCard(m)}
+                                className="px-2 py-1.5 rounded-xl text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 flex items-center gap-1 font-bold text-xs shadow-2xs"
+                                title="Buat, Simpan Gambar Barcode (PNG) & Kirim ke WA Karyawan"
+                              >
+                                <QrCode className="w-3.5 h-3.5 text-emerald-700" />
+                                <span>Kartu</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => startEdit(m)}

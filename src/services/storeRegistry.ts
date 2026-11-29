@@ -119,7 +119,7 @@ export const DEFAULT_REGISTERED_STORES: RegisteredStoreInfo[] = [
     licensePlan: 'PRO LIFETIME (Aktif)',
     adminUser: 'admin (Owner Toko Evsa Grosir)',
     cashierUser: 'kasir (Kasir Toko Evsa Grosir)',
-    productsCount: '0 Produk (Toko Bersih Baru)',
+    productsCount: '5.297 Produk Grosir & Sembako',
     status: 'ONLINE',
     isClean: true,
     clusterId: 'cluster-evsagrosir',

@@ -24,8 +24,19 @@ import {
   Info,
   ChevronDown,
   ChevronUp,
-  Cpu
+  Cpu,
+  Monitor
 } from 'lucide-react';
+import {
+  vfdDisplay,
+  loadVfdConfig,
+  saveVfdConfig,
+  formatVfdLine,
+  formatVfdKeyVal,
+  getDefaultVfdIdleLines,
+  type VfdConfig,
+  type VfdProtocol
+} from '../services/vfdDisplayService';
 import { 
   ESCPOSBuilder, 
   printToWebUSB, 
@@ -260,15 +271,34 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
   const [btStatus, setBtStatus] = useState<{ connected: boolean; deviceName: string | null }>(() =>
     getBluetoothPrinterStatus()
   );
+  const [activeHardwareTab, setActiveHardwareTab] = useState<'THERMAL' | 'DOT_MATRIX' | 'VFD'>(() =>
+    config.printerType === 'DOT_MATRIX' ? 'DOT_MATRIX' : 'THERMAL'
+  );
+  const [vfdConfig, setVfdConfig] = useState<VfdConfig>(() => loadVfdConfig());
+  const [vfdStatus, setVfdStatus] = useState(() => vfdDisplay.getStatus());
+  const [vfdPreviewMode, setVfdPreviewMode] = useState<'IDLE' | 'SCAN' | 'PAY'>('IDLE');
+  const [isConnectingVfd, setIsConnectingVfd] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
-      setConfig(loadActiveStorePrinterConfig());
+      const loadedCfg = loadActiveStorePrinterConfig();
+      setConfig(loadedCfg);
+      setActiveHardwareTab((prev) =>
+        prev === 'VFD' ? 'VFD' : loadedCfg.printerType === 'DOT_MATRIX' ? 'DOT_MATRIX' : 'THERMAL'
+      );
+      setVfdConfig(loadVfdConfig());
+      setVfdStatus(vfdDisplay.getStatus());
       setBtStatus(getBluetoothPrinterStatus());
       setTestResult(null);
       setSaveToast(false);
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    const syncVfdStatus = () => setVfdStatus(vfdDisplay.getStatus());
+    window.addEventListener('ketoko_vfd_status_changed', syncVfdStatus);
+    return () => window.removeEventListener('ketoko_vfd_status_changed', syncVfdStatus);
+  }, []);
 
   if (!isOpen) return null;
 
@@ -296,8 +326,27 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
     }
   };
 
+  const handleConnectVfd = async () => {
+    setIsConnectingVfd(true);
+    setTestResult({ success: true, message: 'Pilih port USB / COM Customer Display VFD pada jendela browser...' });
+    try {
+      const res = await vfdDisplay.connectInteractive(vfdConfig);
+      setVfdConfig(loadVfdConfig());
+      setVfdStatus(vfdDisplay.getStatus());
+      setTestResult(res);
+    } finally {
+      setIsConnectingVfd(false);
+    }
+  };
+
   const handleSaveSettings = () => {
     saveActiveStorePrinterConfig(config);
+    saveVfdConfig(vfdConfig);
+    if (vfdConfig.enabled) {
+      void vfdDisplay.showIdle(vfdConfig);
+    } else {
+      void vfdDisplay.disconnect();
+    }
     setSaveToast(true);
     setTimeout(() => {
       setSaveToast(false);
@@ -334,6 +383,21 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
 
   const handleTestPrint = async () => {
     setIsTesting(true);
+
+    if (activeHardwareTab === 'VFD') {
+      setTestResult({ success: true, message: 'Mengirim teks uji ke Layar VFD 2x20...' });
+      try {
+        const res = await vfdDisplay.runTestSequence(vfdConfig);
+        setVfdConfig(loadVfdConfig());
+        setVfdStatus(vfdDisplay.getStatus());
+        setTestResult(res);
+      } catch (err: any) {
+        setTestResult({ success: false, message: err?.message || 'Gagal menguji Layar VFD' });
+      } finally {
+        setIsTesting(false);
+      }
+      return;
+    }
 
     if (config.printerType === 'DOT_MATRIX') {
       setTestResult({ success: true, message: 'Menyiapkan faktur continuous form Epson LX-310...' });
@@ -501,12 +565,15 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
             <Sliders className="w-4 h-4 text-[#7c4e2f]" />
             <span>Pilih Jenis Hardware Printer:</span>
           </div>
-          <div className="flex items-center p-1 bg-[#ede0d2] rounded-2xl border border-[#ddc3aa] w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-[#ede0d2] rounded-2xl border border-[#ddc3aa] w-full sm:w-auto">
             <button
               type="button"
-              onClick={() => setConfig({ ...config, printerType: 'THERMAL' })}
-              className={`flex-1 sm:flex-none px-4 py-1.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-2 transition-all ${
-                config.printerType !== 'DOT_MATRIX'
+              onClick={() => {
+                setConfig({ ...config, printerType: 'THERMAL' });
+                setActiveHardwareTab('THERMAL');
+              }}
+              className={`flex-1 sm:flex-none px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-2 transition-all ${
+                activeHardwareTab === 'THERMAL'
                   ? 'bg-[#7c4e2f] text-white shadow-sm'
                   : 'text-[#5c3c26] hover:text-[#332219]'
               }`}
@@ -516,15 +583,33 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setConfig({ ...config, printerType: 'DOT_MATRIX' })}
-              className={`flex-1 sm:flex-none px-4 py-1.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-2 transition-all ${
-                config.printerType === 'DOT_MATRIX'
+              onClick={() => {
+                setConfig({ ...config, printerType: 'DOT_MATRIX' });
+                setActiveHardwareTab('DOT_MATRIX');
+              }}
+              className={`flex-1 sm:flex-none px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-2 transition-all ${
+                activeHardwareTab === 'DOT_MATRIX'
                   ? 'bg-[#166534] text-white shadow-sm'
                   : 'text-[#5c3c26] hover:text-[#332219]'
               }`}
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Dot Matrix Epson LX-310 (Faktur 2/3-Ply)</span>
+              <span>Dot Matrix Epson LX-310</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveHardwareTab('VFD')}
+              className={`flex-1 sm:flex-none px-3.5 py-1.5 rounded-xl font-bold text-xs flex items-center justify-center space-x-2 transition-all ${
+                activeHardwareTab === 'VFD'
+                  ? 'bg-slate-900 text-cyan-300 shadow-sm border border-cyan-500/40'
+                  : 'text-[#5c3c26] hover:text-[#332219]'
+              }`}
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              <span>Customer Display VFD (2x20 USB)</span>
+              {vfdConfig.enabled && (
+                <span className={`w-2 h-2 rounded-full ${vfdStatus.connected ? 'bg-cyan-400 animate-pulse' : 'bg-amber-400'}`} />
+              )}
             </button>
           </div>
         </div>
@@ -534,7 +619,227 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
           
           {/* LEFT COLUMN: Settings & Options (7 of 12 cols) */}
           <div className="lg:col-span-7 space-y-4">
-            {config.printerType === 'DOT_MATRIX' ? (
+            {activeHardwareTab === 'VFD' ? (
+              <div className="space-y-4 animate-fadeIn">
+                {/* 1. Status & Koneksi VFD-203 USB */}
+                <div className="p-4 rounded-2xl bg-white border border-[#e4d5c7] shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="flex items-center space-x-3">
+                      <div className="p-2.5 rounded-2xl bg-slate-900 text-cyan-300 border border-cyan-500/40 shadow-xs">
+                        <Monitor className="w-5 h-5" />
+                      </div>
+                      <div>
+                        <h4 className="text-sm font-black text-stone-900">
+                          Customer Display VFD-203 USB (2 Baris × 20 Karakter)
+                        </h4>
+                        <p className="text-[11px] text-stone-500 font-medium">
+                          Kompatibel penuh dengan Iware VFD-203 USB, Partner Tech CD5220, Epson DM-D, & Posiflex PST
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = { ...vfdConfig, enabled: !vfdConfig.enabled };
+                        setVfdConfig(next);
+                        saveVfdConfig(next);
+                        if (!next.enabled) {
+                          void vfdDisplay.disconnect();
+                        } else {
+                          void vfdDisplay.tryAutoReconnect().then((ok) => {
+                            setVfdStatus(vfdDisplay.getStatus());
+                            if (ok) void vfdDisplay.showIdle(next);
+                          });
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border transition-all ${
+                        vfdConfig.enabled
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                          : 'bg-stone-100 text-stone-600 border-stone-300'
+                      }`}
+                    >
+                      {vfdConfig.enabled ? '✓ Auto-Sync VFD Aktif' : '✕ VFD Nonaktif'}
+                    </button>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-slate-950 text-slate-100 border border-slate-800 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center space-x-2">
+                        <span
+                          className={`w-2.5 h-2.5 rounded-full ${
+                            vfdStatus.connected ? 'bg-cyan-400 animate-pulse' : vfdConfig.enabled ? 'bg-amber-400' : 'bg-slate-600'
+                          }`}
+                        />
+                        <span className="text-xs font-bold text-cyan-200">
+                          {vfdStatus.connected
+                            ? `Terhubung: ${vfdStatus.portLabel || 'Port USB/COM Aktif'}`
+                            : vfdStatus.portLabel
+                            ? `${vfdStatus.portLabel} (Siap Reconnect Otomatis)`
+                            : 'Belum Terhubung ke Port USB / COM'}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 text-cyan-300 border border-cyan-500/30">
+                        {vfdConfig.protocol} • {vfdConfig.baudRate} N-8-1
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isConnectingVfd}
+                        onClick={handleConnectVfd}
+                        className="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 disabled:opacity-50 text-slate-950 font-black text-xs flex items-center space-x-1.5 transition-all active:scale-95"
+                      >
+                        <Usb className="w-3.5 h-3.5" />
+                        <span>
+                          {isConnectingVfd
+                            ? 'Memilih Port USB...'
+                            : vfdStatus.connected
+                            ? 'Ganti Port USB / COM'
+                            : 'Cari & Hubungkan VFD (USB / COM)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={isTesting}
+                        onClick={handleTestPrint}
+                        className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-cyan-500/30 font-bold text-xs flex items-center space-x-1.5 transition-all"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        <span>Tes Tampilan VFD</span>
+                      </button>
+
+                      {vfdStatus.connected && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await vfdDisplay.disconnect();
+                            setVfdStatus(vfdDisplay.getStatus());
+                            setTestResult({ success: true, message: 'Koneksi port VFD diputuskan.' });
+                          }}
+                          className="px-3 py-2 rounded-xl bg-rose-950/60 hover:bg-rose-900/70 text-rose-200 border border-rose-500/30 font-bold text-xs transition-all"
+                        >
+                          Putuskan
+                        </button>
+                      )}
+                    </div>
+
+                    <p className="text-[10.5px] text-slate-400 leading-relaxed">
+                      💡 Colok kabel USB <b>VFD-203 USB</b> ke komputer kasir, lalu klik <b>Cari & Hubungkan VFD (USB / COM)</b> satu kali saja (misal pilih <b>USB-SERIAL CH340 / COM3</b>). Koneksi berjalan mandiri dan <b>tidak mengganggu printer struk thermal</b>.
+                    </p>
+                  </div>
+                </div>
+
+                {/* 2. Kalibrasi Protokol Emulasi & Baud Rate */}
+                <div className="p-4 rounded-2xl bg-white border border-[#e4d5c7] shadow-xs space-y-3">
+                  <label className="text-[#332219] font-bold text-xs flex items-center space-x-1.5">
+                    <Cpu className="w-4 h-4 text-[#7c4e2f]" />
+                    <span>Mode Emulasi & Baud Rate Hardware</span>
+                  </label>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'CD5220', title: 'CD5220 (Rekomendasi)', desc: 'Standar bawaan Iware VFD-203 USB (tanpa kedip)' },
+                        { id: 'ESCPOS', title: 'ESC / POS', desc: 'Mode Epson DM-D110 / VFD Universal' },
+                        { id: 'PST', title: 'PST (Posiflex)', desc: 'Emulasi Posiflex Customer Line Display' }
+                      ] as Array<{ id: VfdProtocol; title: string; desc: string }>
+                    ).map((mode) => {
+                      const active = vfdConfig.protocol === mode.id;
+                      return (
+                        <button
+                          key={mode.id}
+                          type="button"
+                          onClick={() => setVfdConfig({ ...vfdConfig, protocol: mode.id })}
+                          className={`p-3 rounded-xl border text-left transition-all ${
+                            active
+                              ? 'bg-[#fcf5ed] border-[#7c4e2f] ring-2 ring-[#7c4e2f]/20 shadow-2xs'
+                              : 'bg-[#fdfaf7] border-[#e4d5c7] hover:bg-[#faebd7]'
+                          }`}
+                        >
+                          <div className="text-xs font-black text-[#332219]">{mode.title}</div>
+                          <div className="text-[10px] text-stone-500 mt-0.5 leading-snug">{mode.desc}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="pt-2 border-t border-[#f0e4d7] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-[#332219]">Kecepatan Port (Baud Rate):</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[9600, 19200, 38400, 115200].map((rate) => (
+                        <button
+                          key={rate}
+                          type="button"
+                          onClick={() => setVfdConfig({ ...vfdConfig, baudRate: rate })}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-mono font-bold border transition-all ${
+                            vfdConfig.baudRate === rate
+                              ? 'bg-[#7c4e2f] text-white border-[#5c3c26]'
+                              : 'bg-[#fdfaf7] text-[#543c2e] border-[#dfcebe] hover:bg-[#faebd7]'
+                          }`}
+                        >
+                          {rate === 9600 ? '9600 (Default)' : rate}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Teks Sambutan Standby (2 x 20 Karakter) */}
+                <div className="p-4 rounded-2xl bg-white border border-[#e4d5c7] shadow-xs space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-[#332219] font-bold text-xs flex items-center space-x-1.5">
+                      <Store className="w-4 h-4 text-[#7c4e2f]" />
+                      <span>Teks Sambutan Saat Kasir Standby (Maks 20 Huruf / Baris)</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const def = getDefaultVfdIdleLines();
+                        setVfdConfig({ ...vfdConfig, idleLine1: def.line1, idleLine2: def.line2 });
+                      }}
+                      className="text-[10px] font-bold text-[#7c4e2f] hover:underline"
+                    >
+                      Reset Nama Toko
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <div className="flex justify-between text-[10px] font-bold text-stone-700 mb-1">
+                        <span>Baris Atas (Baris 1):</span>
+                        <span className="font-mono text-stone-500">{(vfdConfig.idleLine1 || '').length}/20</span>
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={vfdConfig.idleLine1}
+                        onChange={(e) => setVfdConfig({ ...vfdConfig, idleLine1: e.target.value.toUpperCase() })}
+                        placeholder="TOKO EVSA GROSIR"
+                        className="w-full px-3 py-2 bg-[#fdfaf7] text-[#332219] rounded-xl border border-[#ddc3aa] text-xs font-mono font-bold uppercase focus:bg-white focus:border-[#7c4e2f]"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[10px] font-bold text-stone-700 mb-1">
+                        <span>Baris Bawah (Baris 2):</span>
+                        <span className="font-mono text-stone-500">{(vfdConfig.idleLine2 || '').length}/20</span>
+                      </div>
+                      <input
+                        type="text"
+                        maxLength={20}
+                        value={vfdConfig.idleLine2}
+                        onChange={(e) => setVfdConfig({ ...vfdConfig, idleLine2: e.target.value.toUpperCase() })}
+                        placeholder="SELAMAT DATANG"
+                        className="w-full px-3 py-2 bg-[#fdfaf7] text-[#332219] rounded-xl border border-[#ddc3aa] text-xs font-mono font-bold uppercase focus:bg-white focus:border-[#7c4e2f]"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : activeHardwareTab === 'DOT_MATRIX' ? (
               <div className="space-y-4 animate-fadeIn">
                 {/* 1. Model Info Card */}
                 <div className="p-4 rounded-2xl bg-white border border-[#cce2cf] shadow-xs space-y-3">
@@ -1451,7 +1756,98 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
 
           {/* RIGHT COLUMN: Interactive Live Preview (5 of 12 cols) */}
           <div className="lg:col-span-5 flex flex-col space-y-3">
-            {config.printerType === 'DOT_MATRIX' ? (
+            {activeHardwareTab === 'VFD' ? (
+              <div className="flex flex-col space-y-3 animate-fadeIn">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2 text-xs font-black text-slate-900">
+                    <Eye className="w-4 h-4 text-cyan-700" />
+                    <span>Simulasi Layar Neon VFD-203 (2×20)</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { id: 'IDLE', label: 'Standby' },
+                        { id: 'SCAN', label: 'Scan Barang' },
+                        { id: 'PAY', label: 'Kembalian' }
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => setVfdPreviewMode(m.id)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-all ${
+                          vfdPreviewMode === m.id
+                            ? 'bg-slate-900 text-cyan-300 border-slate-900'
+                            : 'bg-white text-stone-600 border-[#dfcebe] hover:bg-[#faebd7]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {(() => {
+                  const previewLine1 =
+                    vfdPreviewMode === 'SCAN'
+                      ? formatVfdLine('2x Aqua 600ml', 'left')
+                      : vfdPreviewMode === 'PAY'
+                      ? formatVfdKeyVal('BAYAR:', 200000)
+                      : formatVfdLine(vfdConfig.idleLine1 || 'KETOKO POS', 'center');
+                  const previewLine2 =
+                    vfdPreviewMode === 'SCAN'
+                      ? formatVfdKeyVal('TOTAL:', 7000)
+                      : vfdPreviewMode === 'PAY'
+                      ? formatVfdKeyVal('KEMBALI:', 17500)
+                      : formatVfdLine(vfdConfig.idleLine2 || 'SELAMAT DATANG', 'center');
+
+                  return (
+                    <div className="w-full bg-gradient-to-b from-slate-200 to-slate-300 p-5 rounded-3xl border border-slate-300 flex flex-col items-center justify-center shadow-inner">
+                      {/* VFD Bezel Head */}
+                      <div className="w-full max-w-[380px] bg-neutral-900 rounded-2xl p-4 border-4 border-neutral-800 shadow-2xl">
+                        <div className="bg-black rounded-xl px-4 py-5 border border-cyan-500/20 shadow-inner flex flex-col items-center justify-center space-y-2">
+                          {[previewLine1, previewLine2].map((line, rIdx) => (
+                            <div
+                              key={rIdx}
+                              className="grid grid-cols-20 gap-[2px] font-mono text-sm sm:text-base font-black tracking-wider select-none"
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(20, minmax(0, 1fr))',
+                                color: '#38f8d8',
+                                textShadow: '0 0 8px rgba(56, 248, 216, 0.75)'
+                              }}
+                            >
+                              {line.split('').map((ch, cIdx) => (
+                                <span
+                                  key={cIdx}
+                                  className="w-3.5 h-5 sm:w-4 sm:h-6 bg-cyan-950/35 rounded-[2px] flex items-center justify-center"
+                                >
+                                  {ch === ' ' ? '\u00A0' : ch}
+                                </span>
+                              ))}
+                            </div>
+                          ))}
+                        </div>
+                        <div className="mt-2 flex items-center justify-between text-[9px] font-mono text-neutral-500 px-1">
+                          <span>VFD-203 USB • 20×2 NEON</span>
+                          <span>{vfdConfig.protocol} {vfdConfig.baudRate} N-8-1</span>
+                        </div>
+                      </div>
+                      {/* Pole & Base */}
+                      <div className="w-7 h-16 bg-gradient-to-r from-neutral-800 via-neutral-700 to-neutral-900 border-x border-neutral-950" />
+                      <div className="w-36 h-4 bg-neutral-900 rounded-t-xl border-t border-neutral-700 shadow-md" />
+                    </div>
+                  );
+                })()}
+
+                <div className="p-3.5 rounded-2xl bg-white border border-[#e4d5c7] text-[11px] text-stone-600 space-y-1.5">
+                  <div className="font-black text-[#332219]">Alur Otomatis di Meja Kasir:</div>
+                  <div>1. <b>Standby:</b> Menampilkan nama toko & ucapan selamat datang.</div>
+                  <div>2. <b>Scan Barang:</b> Baris atas menampilkan nama & qty item terakhir, baris bawah menampilkan <b>TOTAL</b> belanja berjalan.</div>
+                  <div>3. <b>Bayar & Kembalian:</b> Menampilkan nominal uang diterima & <b>KEMBALI</b> selama 8 detik sebelum kembali standby.</div>
+                </div>
+              </div>
+            ) : activeHardwareTab === 'DOT_MATRIX' ? (
               <div className="flex flex-col space-y-3 animate-fadeIn">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center space-x-2 text-xs font-black text-[#166534]">
@@ -2234,9 +2630,11 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
               <span>
                 {isTesting 
                   ? 'Mengirim...' 
-                  : config.printerType === 'DOT_MATRIX' 
-                    ? 'Uji Cetak Faktur (LX-310)' 
-                    : 'Uji Cetak (Test Print)'}
+                  : activeHardwareTab === 'VFD'
+                    ? 'Tes Layar VFD (2x20)'
+                    : config.printerType === 'DOT_MATRIX' 
+                      ? 'Uji Cetak Faktur (LX-310)' 
+                      : 'Uji Cetak (Test Print)'}
               </span>
             </button>
 

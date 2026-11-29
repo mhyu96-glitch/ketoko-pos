@@ -42,6 +42,7 @@ import { AppUpdateNotifierModal } from './components/AppUpdateNotifierModal';
 import { checkForAppUpdates, type AppVersionInfo } from './services/updateService';
 import { LanSettingsModal } from './components/LanSettingsModal';
 import { lanService } from './services/lanService';
+import { vfdDisplay } from './services/vfdDisplayService';
 import { employeeAllowanceService } from './services/employeeAllowanceService';
 import QRCode from 'qrcode';
 import { SuperadminPortalView } from './components/SuperadminPortalView';
@@ -177,6 +178,72 @@ async function seedKoperasiMslIfNeeded(storeId: string): Promise<void> {
   }
 
   employeeAllowanceService.checkAndAutoResetMonthlyAllowance(storeId).catch(() => {});
+}
+
+/**
+ * Seed otomatis katalog produk TOKO EVSA GROSIR (5.297 item awal dengan stok = 0)
+ * ke IndexedDB lokal agar langsung siap pakai baik saat Online maupun saat Cloud sedang limit/offline,
+ * sambil tetap menjaga perubahan stok/harga lokal yang lebih baru.
+ */
+async function seedEvsaGrosirIfNeeded(storeId: string): Promise<void> {
+  if (!storeId || (storeId !== 'store-evsagrosir' && getStoreClusterId(storeId) !== 'cluster-evsagrosir')) return;
+  try {
+    await db.users.bulkPut([
+      { id: 'usr-000', username: 'superadmin', name: 'Master Superadmin (Developer)', role: 'SUPERADMIN', branch_id: 'EVSA-01' },
+      { id: 'usr-evsa-admin', username: 'admin', name: 'Admin Evsa Grosir (Owner)', role: 'ADMIN', branch_id: 'EVSA-01' },
+      { id: 'usr-evsa-kasir', username: 'kasir', name: 'Kasir Toko Evsa Grosir', role: 'CASHIER', branch_id: 'EVSA-01' }
+    ] as any);
+  } catch {}
+
+  try {
+    const EVSA_CATALOG_SEED_VERSION = '2026-11-29-v1';
+    const seedVerKey = `ketoko_evsa_catalog_seed_${storeId}`;
+    const allExisting = await db.products.toArray();
+    const localProds = allExisting.filter((p: any) => p.store_id === storeId);
+    const needsCatalogRefresh =
+      localProds.length < 5000 || localStorage.getItem(seedVerKey) !== EVSA_CATALOG_SEED_VERSION;
+
+    if (needsCatalogRefresh) {
+      const res = await fetch(`/data/evsagrosir_products.json?v=${EVSA_CATALOG_SEED_VERSION}`);
+      if (res.ok) {
+        const seedItems = (await res.json()) as Product[];
+        const localMap = new Map<string, Product>();
+        for (const lp of localProds) {
+          localMap.set(String(lp.id), lp);
+        }
+
+        const merged = seedItems.map((sp) => {
+          const targetId = storeId === 'store-evsagrosir' ? String(sp.id) : `${storeId}-${sp.barcode || sp.id}`;
+          const existing = localMap.get(targetId);
+          if (existing) {
+            const existingTime = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
+            const seedTime = sp.updated_at ? new Date(sp.updated_at).getTime() : 0;
+            if (existingTime > seedTime) {
+              return existing;
+            }
+            return {
+              ...sp,
+              id: targetId,
+              store_id: storeId,
+              image_url: sp.image_url || existing.image_url || ''
+            };
+          }
+          return {
+            ...sp,
+            id: targetId,
+            store_id: storeId
+          };
+        });
+
+        for (let i = 0; i < merged.length; i += 1000) {
+          await db.products.bulkPut(merged.slice(i, i + 1000));
+        }
+        localStorage.setItem(seedVerKey, EVSA_CATALOG_SEED_VERSION);
+      }
+    }
+  } catch (e) {
+    console.warn('[Evsa Grosir] Seed produk lokal gagal:', e);
+  }
 }
 
 export const App: React.FC = () => {
@@ -431,6 +498,7 @@ export const App: React.FC = () => {
       setActiveStoreId(nextStoreId);
       try {
         localStorage.setItem('ketoko_active_store_id', nextStoreId);
+        localStorage.setItem('ketoko_is_clean_store', nextStoreId !== 'store-01' ? 'true' : 'false');
       } catch {}
       syncService.resetCloudLiveChannel();
     };
@@ -582,6 +650,7 @@ export const App: React.FC = () => {
       // Mode Toko Bersih Baru: JANGAN auto-seed produk katalog CV Tumbuh Makmur!
       if (isCleanStore && activeStore !== 'store-01') {
         await seedKoperasiMslIfNeeded(activeStore);
+        await seedEvsaGrosirIfNeeded(activeStore);
         const storeProds = await db.products.toArray();
         setProducts(sortProductsForDisplay(storeProds, activeStore));
         setOverdueCount(0);
@@ -785,6 +854,16 @@ export const App: React.FC = () => {
     }
   }, [filterTrxForActiveStore]);
 
+  // Reload products & transactions automatically whenever activeStoreId switches
+  const prevStoreIdRef = useRef<string>(activeStoreId);
+  useEffect(() => {
+    if (prevStoreIdRef.current !== activeStoreId) {
+      prevStoreIdRef.current = activeStoreId;
+      loadLocalProducts();
+      loadTransactions();
+    }
+  }, [activeStoreId, loadLocalProducts, loadTransactions]);
+
   // Initialize DB, Products and Transactions on mount & global shortcut events & update checker
   useEffect(() => {
     // 1. Pembersihan otomatis data sembako & transaksi dummy toko B di CV Tumbuh Makmur (Toko AC)
@@ -792,6 +871,7 @@ export const App: React.FC = () => {
     if (!sembakoCleaned) {
       Promise.all([
         db.products.filter((p: any) => {
+          if (p.store_id && p.store_id !== 'store-01') return false;
           const c = (p.category || '').toLowerCase();
           const n = (p.name || '').toLowerCase();
           return c === 'sembako' || n.includes('minyak goreng') || n.includes('beras premium') || n.includes('koperasi');
@@ -1864,6 +1944,12 @@ export const App: React.FC = () => {
     } catch {}
 
     // 2. Clear cart & reset member input INSTANTLY for next transaction
+    vfdDisplay.showTransactionSuccess(
+      newTrx.grand_total,
+      paymentData.cash_given,
+      paymentData.change_returned,
+      newTrx.payment_method
+    );
     clearCart();
     window.dispatchEvent(new CustomEvent('ketoko_new_transaction'));
     setIsPaymentOpen(false);

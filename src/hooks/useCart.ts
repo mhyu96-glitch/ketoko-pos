@@ -1,6 +1,7 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import type { CartItem, Product, Customer } from '../types';
 import { db } from '../db';
+import { vfdDisplay } from '../services/vfdDisplayService';
 import {
   checkCustomerBranchAccess,
   getCurrentActiveStoreId,
@@ -19,6 +20,7 @@ export function useCart(activeStoreId?: string) {
   const memberIdRef = useRef<string>('');
   const customerNameRef = useRef<string>('');
   const lookupSeqRef = useRef<number>(0);
+  const lastChangedItemRef = useRef<CartItem | null>(null);
 
   useEffect(() => {
     memberIdRef.current = memberId;
@@ -69,13 +71,15 @@ export function useCart(activeStoreId?: string) {
         const priceApplied = isWholesale ? product.wholesale_price : product.retail_price;
 
         const updated = [...prevItems];
-        updated[existingIndex] = {
+        const updatedItem: CartItem = {
           ...currentItem,
           qty: newQty,
           is_wholesale: isWholesale,
           price_applied: priceApplied,
           subtotal_item: newQty * priceApplied
         };
+        updated[existingIndex] = updatedItem;
+        lastChangedItemRef.current = updatedItem;
         return updated;
       } else {
         const initialQty = Math.min(maxAllowed, Math.max(1, quantityToAdd));
@@ -97,6 +101,7 @@ export function useCart(activeStoreId?: string) {
           price_applied: priceApplied,
           subtotal_item: initialQty * priceApplied
         };
+        lastChangedItemRef.current = newItem;
         return [newItem, ...prevItems];
       }
     });
@@ -106,7 +111,9 @@ export function useCart(activeStoreId?: string) {
     const cleanId = String(productId).trim();
     setItems((prevItems) => {
       if (newQty <= 0) {
-        return prevItems.filter((item) => String(item.product_id).trim() !== cleanId);
+        const remaining = prevItems.filter((item) => String(item.product_id).trim() !== cleanId);
+        lastChangedItemRef.current = remaining[0] || null;
+        return remaining;
       }
       return prevItems.map((item) => {
         if (String(item.product_id).trim() === cleanId) {
@@ -114,13 +121,15 @@ export function useCart(activeStoreId?: string) {
           const clampedQty = Math.min(maxAllowed, newQty);
           const isWholesale = clampedQty >= item.min_wholesale_qty;
           const priceApplied = isWholesale ? item.wholesale_price : item.retail_price;
-          return {
+          const nextItem: CartItem = {
             ...item,
             qty: clampedQty,
             is_wholesale: isWholesale,
             price_applied: priceApplied,
             subtotal_item: clampedQty * priceApplied
           };
+          lastChangedItemRef.current = nextItem;
+          return nextItem;
         }
         return item;
       });
@@ -129,7 +138,11 @@ export function useCart(activeStoreId?: string) {
 
   const removeItem = useCallback((productId: string) => {
     const cleanId = String(productId).trim();
-    setItems((prevItems) => prevItems.filter((item) => String(item.product_id).trim() !== cleanId));
+    setItems((prevItems) => {
+      const remaining = prevItems.filter((item) => String(item.product_id).trim() !== cleanId);
+      lastChangedItemRef.current = remaining[0] || null;
+      return remaining;
+    });
   }, []);
 
   const clearMemberBlockedInfo = useCallback(() => {
@@ -334,6 +347,7 @@ export function useCart(activeStoreId?: string) {
     lookupSeqRef.current++;
     memberIdRef.current = '';
     customerNameRef.current = '';
+    lastChangedItemRef.current = null;
     setItems([]);
     setMemberIdState('');
     setCustomerName('');
@@ -373,8 +387,9 @@ export function useCart(activeStoreId?: string) {
     };
   }, [items, taxEnabled, taxRate]);
 
-  // Broadcast cart changes in real-time to Customer Facing Display
+  // Broadcast cart changes in real-time to Customer Facing Display & USB VFD Pole Display
   useEffect(() => {
+    vfdDisplay.showCart(items, grandTotal, lastChangedItemRef.current);
     try {
       if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
         const channel = new BroadcastChannel('ketoko_customer_display');

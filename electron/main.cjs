@@ -42,6 +42,27 @@ function createWindow() {
 
   Menu.setApplicationMenu(null);
 
+  // Grant Web Serial API access for USB Customer Pole Display (VFD-203 / CD5220) & Serial Thermal Printers
+  mainWindow.webContents.session.setPermissionCheckHandler((_wc, permission) => {
+    if (permission === "serial" || permission === "usb") return true;
+    return true;
+  });
+  mainWindow.webContents.session.setDevicePermissionHandler((details) => {
+    if (details.deviceType === "serial" || details.deviceType === "usb") return true;
+    return false;
+  });
+  mainWindow.webContents.session.on("select-serial-port", (event, portList, _wc, callback) => {
+    event.preventDefault();
+    if (portList && portList.length > 0) {
+      const preferred =
+        portList.find((p) => /usb|ch340|cp210|pl2303|ftdi|vfd|serial/i.test(`${p.displayName || ""} ${p.portName || ""}`)) ||
+        portList[0];
+      callback(preferred.portId);
+    } else {
+      callback("");
+    }
+  });
+
   // Handle external links by opening in default OS browser
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("mailto:") || url.startsWith("tel:")) {

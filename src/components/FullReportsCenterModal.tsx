@@ -41,7 +41,7 @@ import { formatRupiah, ESCPOSBuilder, printToWebSerial } from '../services/escpo
 import { syncService } from '../services/syncService';
 import { lanService } from '../services/lanService';
 import { employeeAllowanceService, type EmployeeAllowanceReport, type EmployeeAllowanceRecord } from '../services/employeeAllowanceService';
-import { filterCustomersForStore } from '../utils/customerAccess';
+import { filterCustomersForStore, isCooperativeStore } from '../utils/customerAccess';
 import { CustomSelect } from './CustomSelect';
 
 interface FullReportsCenterModalProps {
@@ -1522,17 +1522,19 @@ export const FullReportsCenterModal: React.FC<FullReportsCenterModalProps> = ({
               <span>Laporan Pelanggan</span>
             </button>
 
-            <button
-              onClick={() => setActiveTab('employee_allowance')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap border flex items-center space-x-1.5 shadow-2xs active:scale-95 ${
-                activeTab === 'employee_allowance'
-                  ? 'bg-emerald-800 text-white border-emerald-800 shadow-xs'
-                  : 'bg-white text-emerald-800 hover:bg-emerald-50 border-emerald-300'
-              }`}
-            >
-              <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
-              <span>Saldo & Kuota Karyawan</span>
-            </button>
+            {isCooperativeStore() && (
+              <button
+                onClick={() => setActiveTab('employee_allowance')}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all whitespace-nowrap border flex items-center space-x-1.5 shadow-2xs active:scale-95 ${
+                  activeTab === 'employee_allowance'
+                    ? 'bg-emerald-800 text-white border-emerald-800 shadow-xs'
+                    : 'bg-white text-emerald-800 hover:bg-emerald-50 border-emerald-300'
+                }`}
+              >
+                <Smartphone className="w-3.5 h-3.5 text-emerald-600" />
+                <span>Saldo & Kuota Karyawan</span>
+              </button>
+            )}
           </div>
 
           {/* Quick Date Presets + Target Date Picker */}
