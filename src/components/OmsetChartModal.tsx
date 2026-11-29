@@ -10,7 +10,7 @@ import {
 import type { Transaction } from '../types';
 import { formatRupiah } from '../services/escposService';
 import { db } from '../db';
-import { resolveStoreFromCurrentHost } from '../config/storeConfig';
+import { resolveStoreFromCurrentHost } from '../services/storeRegistry';
 
 const getLocalDateKey = (d: Date = new Date()): string => {
   const y = d.getFullYear();

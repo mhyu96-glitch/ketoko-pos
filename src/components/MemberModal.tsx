@@ -595,9 +595,14 @@ export const MemberModal: React.FC<MemberModalProps> = ({
             })
           : formatCustomerAddressDisplay(editAddress.trim() || `${cleanUnit} • Afd ${cleanAfd}`);
 
+      const jobWithStatus = cleanJob
+        ? `${cleanJob}${cleanStatus && cleanStatus !== '-' && !cleanJob.includes(`(${cleanStatus})`) ? ` (${cleanStatus})` : ''}`
+        : '';
+      const autoEmployeeNotes = `${cleanUnit} | Afdeling ${cleanAfd}${jobWithStatus ? ` | ${jobWithStatus}` : ''}`;
+      const isOldAutoNotes = !editNotes.trim() || /afdeling\s+/i.test(editNotes) || /\|\s*afd/i.test(editNotes);
       const resolvedNotes =
         editType === 'KARYAWAN'
-          ? editNotes.trim() || `${cleanUnit} | Afdeling ${cleanAfd}${cleanJob ? ` | ${cleanJob}` : ''}`
+          ? (isOldAutoNotes ? autoEmployeeNotes : editNotes.trim())
           : editNotes.trim();
 
       const updatedMember = preserveCustomerSecurityMetadata(
@@ -1636,7 +1641,15 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                     <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Unit / Lokasi Kebun:</label>
                     <CustomSelect
                       value={editUnitProfile}
-                      onChange={(val) => setEditUnitProfile(val)}
+                      onChange={(val) => {
+                        setEditUnitProfile(val);
+                        if (editType === 'KARYAWAN' && (!editNotes.trim() || /afdeling\s+/i.test(editNotes))) {
+                          const j = editJobCode.trim();
+                          const s = editEmpStatus.trim();
+                          const js = j ? `${j}${s && s !== '-' && !j.includes(`(${s})`) ? ` (${s})` : ''}` : '';
+                          setEditNotes(`${val} | Afdeling ${editAfdeling}${js ? ` | ${js}` : ''}`);
+                        }
+                      }}
                       size="sm"
                       options={Array.from(new Set([...availableUnits, editUnitProfile])).filter(Boolean).map((u) => ({ value: u, label: u }))}
                     />
@@ -1645,7 +1658,15 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                     <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Afdeling Actual / Divisi:</label>
                     <CustomSelect
                       value={editAfdeling}
-                      onChange={(val) => setEditAfdeling(val)}
+                      onChange={(val) => {
+                        setEditAfdeling(val);
+                        if (editType === 'KARYAWAN' && (!editNotes.trim() || /afdeling\s+/i.test(editNotes))) {
+                          const j = editJobCode.trim();
+                          const s = editEmpStatus.trim();
+                          const js = j ? `${j}${s && s !== '-' && !j.includes(`(${s})`) ? ` (${s})` : ''}` : '';
+                          setEditNotes(`${editUnitProfile} | Afdeling ${val}${js ? ` | ${js}` : ''}`);
+                        }
+                      }}
                       size="sm"
                       variant="emerald"
                       options={Array.from(new Set([...availableAfdelings, editAfdeling])).filter(Boolean).map((a) => ({ value: a, label: a }))}
@@ -1659,7 +1680,16 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                       <input
                         type="text"
                         value={editJobCode}
-                        onChange={(e) => setEditJobCode(e.target.value)}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setEditJobCode(val);
+                          if (!editNotes.trim() || /afdeling\s+/i.test(editNotes)) {
+                            const j = val.trim();
+                            const s = editEmpStatus.trim();
+                            const js = j ? `${j}${s && s !== '-' && !j.includes(`(${s})`) ? ` (${s})` : ''}` : '';
+                            setEditNotes(`${editUnitProfile} | Afdeling ${editAfdeling}${js ? ` | ${js}` : ''}`);
+                          }
+                        }}
                         placeholder="contoh: MANDOR PANEN, SECURITY, SUPIR..."
                         className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium focus:border-[#7c4e2f]"
                       />
@@ -1685,7 +1715,15 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                       <button
                         key={afd}
                         type="button"
-                        onClick={() => setEditAfdeling(afd)}
+                        onClick={() => {
+                          setEditAfdeling(afd);
+                          if (editType === 'KARYAWAN' && (!editNotes.trim() || /afdeling\s+/i.test(editNotes))) {
+                            const j = editJobCode.trim();
+                            const s = editEmpStatus.trim();
+                            const js = j ? `${j}${s && s !== '-' && !j.includes(`(${s})`) ? ` (${s})` : ''}` : '';
+                            setEditNotes(`${editUnitProfile} | Afdeling ${afd}${js ? ` | ${js}` : ''}`);
+                          }
+                        }}
                         className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
                           editAfdeling.toUpperCase() === afd
                             ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
@@ -2124,9 +2162,29 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                               <Phone className="w-3.5 h-3.5 text-[#166534]" />
                               <span>{m.phone || '-'}</span>
                             </div>
-                            <div className="flex items-center space-x-1 text-[11px] text-[#856b59]">
-                              <MapPin className="w-3.5 h-3.5 text-[#8c7766]" />
-                              <span>{formatCustomerAddressDisplay(m.address)}</span>
+                            <div className="flex items-center space-x-1 text-[11px] text-[#856b59] flex-wrap gap-1">
+                              <MapPin className="w-3.5 h-3.5 text-[#8c7766] shrink-0" />
+                              {m.type === 'KARYAWAN' ? (
+                                <>
+                                  <span className="px-1.5 py-0.5 rounded bg-[#fcf5ed] text-[#7c4e2f] border border-[#eed7c4] font-bold text-[10px]">
+                                    {parseEmployeeMeta(m).unit_profile}
+                                  </span>
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-extrabold text-[10px]">
+                                    Afd: {parseEmployeeMeta(m).afdeling}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => startEdit(m)}
+                                    className="px-1.5 py-0.5 rounded bg-amber-50 hover:bg-amber-100 text-[#7c4e2f] border border-amber-300 font-bold text-[10px] flex items-center gap-0.5"
+                                    title={`Edit Lokasi & Afdeling Actual ${m.name}`}
+                                  >
+                                    <Edit3 className="w-2.5 h-2.5" />
+                                    <span>Edit Afd</span>
+                                  </button>
+                                </>
+                              ) : (
+                                <span>{formatCustomerAddressDisplay(m.address)}</span>
+                              )}
                             </div>
                             {m.type === 'KARYAWAN' ? (
                               <div className="text-[11px] text-emerald-900 font-bold bg-emerald-50 p-2 rounded-xl border border-emerald-200 mt-1">

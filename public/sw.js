@@ -1,5 +1,5 @@
 // Ketoko POS & Portal Karyawan - Offline-First Service Worker
-const CACHE_NAME = 'ketoko-pos-pwa-v32';
+const CACHE_NAME = 'ketoko-pos-pwa-v33';
 
 const STATIC_PRECACHE = [
   '/',

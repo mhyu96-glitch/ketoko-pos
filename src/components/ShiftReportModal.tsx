@@ -17,7 +17,7 @@ import type { Transaction, StoreProfile } from '../types';
 import { formatRupiah, printShiftReport } from '../services/escposService';
 import { exportReportToPDF } from '../services/pdfReportService';
 import { db } from '../db';
-import { resolveStoreFromCurrentHost } from '../config/storeConfig';
+import { resolveStoreFromCurrentHost } from '../services/storeRegistry';
 
 const getLocalDateKey = (d: Date = new Date()): string => {
   const y = d.getFullYear();
