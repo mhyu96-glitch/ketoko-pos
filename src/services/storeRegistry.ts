@@ -5,6 +5,9 @@ export interface RegisteredStoreInfo {
   name: string;
   branch: string;
   branchId: string;
+  address?: string;
+  receiptHeader?: string;
+  receiptFooter?: string;
   ownerName: string;
   phone: string;
   subdomain?: string;
@@ -85,6 +88,7 @@ export const DEFAULT_REGISTERED_STORES: RegisteredStoreInfo[] = [
     name: 'KOPERASI KARYAWAN PT. MUARATOYU SUBUR LESTARI - MILL',
     branch: 'Bente Tualan, Kec. Long Kali, Kab. Paser (Cabang Mill)',
     branchId: 'MSL-02',
+    address: 'Bente Tualan, Kec. Long Kali, Kab. Paser',
     ownerName: 'SATRIA HARDIANSYAH',
     phone: '-',
     subdomain: 'koperasimsl-cabang',
@@ -98,6 +102,28 @@ export const DEFAULT_REGISTERED_STORES: RegisteredStoreInfo[] = [
     isClean: true,
     clusterId: 'cluster-koperasi-msl',
     clusterName: 'Cluster Koperasi PT. MSL'
+  },
+  {
+    id: 'store-evsagrosir',
+    name: 'TOKO EVSA GROSIR',
+    branch: 'Jln. Sri Bangun Rt.19 Kec. Kota Bangun',
+    branchId: 'EVSA-01',
+    address: 'Jln. Sri Bangun Rt.19 Kec. Kota Bangun',
+    receiptHeader: 'TOKO EVSA GROSIR\nJln. Sri Bangun Rt.19 Kec. Kota Bangun',
+    receiptFooter: 'Terima kasih telah berbelanja di Toko Evsa Grosir!',
+    ownerName: 'Admin Evsa Grosir',
+    phone: '-',
+    subdomain: 'evsagrosir',
+    onlineDomain: 'https://evsagrosir.ketokopos.online',
+    localServer: 'http://localhost:5858',
+    licensePlan: 'PRO LIFETIME (Aktif)',
+    adminUser: 'admin (Owner Toko Evsa Grosir)',
+    cashierUser: 'kasir (Kasir Toko Evsa Grosir)',
+    productsCount: '0 Produk (Toko Bersih Baru)',
+    status: 'ONLINE',
+    isClean: true,
+    clusterId: 'cluster-evsagrosir',
+    clusterName: 'Cluster Toko Evsa Grosir'
   }
 ];
 
@@ -106,10 +132,10 @@ function mergeWithDefaultStores(list: RegisteredStoreInfo[]): RegisteredStoreInf
   for (const item of list) {
     if (item && item.id) byId.set(item.id, item);
   }
-  // Pastikan definisi resmi toko utama & koperasi MSL selalu up-to-date
+  // Pastikan definisi resmi toko utama, koperasi MSL, & Toko Evsa Grosir selalu up-to-date
   for (const def of DEFAULT_REGISTERED_STORES) {
     const existing = byId.get(def.id);
-    if (!existing || def.id.startsWith('store-koperasimsl')) {
+    if (!existing || def.id.startsWith('store-koperasimsl') || def.id === 'store-evsagrosir') {
       byId.set(def.id, { ...(existing || {}), ...def });
     } else if (!existing.clusterId || (def.id !== 'store-01' && existing.clusterId === 'cluster-default')) {
       byId.set(def.id, { ...existing, clusterId: def.clusterId, clusterName: def.clusterName });
@@ -188,6 +214,9 @@ export function resolveStoreFromCurrentHost(): RegisteredStoreInfo {
         }
         if (sub === 'koperasimsl-cabang') {
           return DEFAULT_REGISTERED_STORES[3];
+        }
+        if (sub === 'evsagrosir' || sub === 'tokoevsagrosir' || sub === 'evsa') {
+          return DEFAULT_REGISTERED_STORES[4];
         }
 
         // Dynamic sub-tenant fallback

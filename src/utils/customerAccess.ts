@@ -615,11 +615,12 @@ export function getStoreDisplayName(storeId?: string | null, fallbackName?: stri
   if (normalized === 'store-01') return 'Cabang Samarinda (BR-01)';
   if (normalized === 'store-koperasimsl') return 'Koperasi Karyawan PT. MSL (Toko Utama)';
   if (normalized === 'store-koperasimsl-cabang') return 'Koperasi Karyawan PT. MSL (Cabang Mill)';
+  if (normalized === 'store-evsagrosir') return 'TOKO EVSA GROSIR (Kota Bangun)';
   return normalized;
 }
 
 /**
- * Mendapatkan ID Cluster Bisnis untuk isolasi toko (misal Koperasi MSL vs Tumbuh Makmur).
+ * Mendapatkan ID Cluster Bisnis untuk isolasi toko (misal Koperasi MSL vs Tumbuh Makmur vs Evsa Grosir).
  */
 export function getStoreClusterId(storeId?: string | null): string {
   const normalized = normalizeStoreId(storeId);
@@ -628,6 +629,9 @@ export function getStoreClusterId(storeId?: string | null): string {
   }
   if (normalized === 'store-borneoetam') {
     return 'cluster-borneoetam';
+  }
+  if (normalized === 'store-evsagrosir') {
+    return 'cluster-evsagrosir';
   }
   if (normalized === 'store-01') {
     return 'cluster-tumbuhmakmur';

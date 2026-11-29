@@ -343,6 +343,7 @@ export const App: React.FC = () => {
     const profile = {
       name: store.name,
       branch_name: store.branch || `${store.name} (${store.branchId || 'BR-01'})`,
+      address: store.address || store.branch || '',
       logo_base64: '',
       owner_name: store.ownerName || '',
       phone: store.phone || ''
@@ -473,6 +474,7 @@ export const App: React.FC = () => {
               const targetProfile = {
                 name: matched.name,
                 branch_name: matched.branch || 'Cabang Utama',
+                address: matched.address || matched.branch || '',
                 logo_base64: '',
                 owner_name: matched.ownerName || '',
                 phone: matched.phone || ''
