@@ -57,6 +57,16 @@ import {
   isCustomerCardBlocked,
   hashEmployeePin,
   setEmployeePinInAddress,
+  DEFAULT_AFDELING_ACTUAL,
+  getAvailableEmployeeUnits,
+  getAvailableEmployeeAfdelings,
+  addCustomEmployeeUnit,
+  renameCustomEmployeeUnit,
+  deleteCustomEmployeeUnit,
+  addCustomEmployeeAfdeling,
+  renameCustomEmployeeAfdeling,
+  deleteCustomEmployeeAfdeling,
+  buildEmployeeLocationAddress,
   type CustomerAccessScope,
 } from '../utils/customerAccess';
 import { CustomerBranchBadge, CustomerBranchFields } from './CustomerBranchFields';
@@ -113,6 +123,9 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newAddress, setNewAddress] = useState('');
+  const [newUnitProfile, setNewUnitProfile] = useState<string>('MSL INTI-1');
+  const [newAfdeling, setNewAfdeling] = useState<string>('BIBITAN');
+  const [newJobCode, setNewJobCode] = useState<string>('');
   const [newCreditLimit, setNewCreditLimit] = useState<number>(1000000);
   const [newAllowance, setNewAllowance] = useState<number>(2000000);
   const [newInitialDeposit, setNewInitialDeposit] = useState<number>(2000000);
@@ -127,12 +140,26 @@ export const MemberModal: React.FC<MemberModalProps> = ({
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editAddress, setEditAddress] = useState('');
+  const [editUnitProfile, setEditUnitProfile] = useState<string>('MSL INTI-1');
+  const [editAfdeling, setEditAfdeling] = useState<string>('UMUM');
+  const [editJobCode, setEditJobCode] = useState<string>('');
+  const [editEmpStatus, setEditEmpStatus] = useState<string>('');
   const [editCreditLimit, setEditCreditLimit] = useState<number>(1000000);
   const [editAllowance, setEditAllowance] = useState<number>(2000000);
   const [editDepositBalance, setEditDepositBalance] = useState<number>(2000000);
   const [editNotes, setEditNotes] = useState('');
   const [editStoreId, setEditStoreId] = useState<string>('store-01');
   const [editAccessScope, setEditAccessScope] = useState<CustomerAccessScope>('ALL_STORES');
+
+  // Location & Afdeling Actual Manager Modal State
+  const [showLocationManagerModal, setShowLocationManagerModal] = useState(false);
+  const [locationVersion, setLocationVersion] = useState(0);
+  const [newUnitInput, setNewUnitInput] = useState('');
+  const [newAfdelingInput, setNewAfdelingInput] = useState('');
+  const [editingUnitOld, setEditingUnitOld] = useState<string | null>(null);
+  const [editingUnitValue, setEditingUnitValue] = useState('');
+  const [editingAfdOld, setEditingAfdOld] = useState<string | null>(null);
+  const [editingAfdValue, setEditingAfdValue] = useState('');
 
   // Delete Confirm State
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -228,6 +255,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
 
   // Start Editing a Member
   const startEdit = (m: Customer) => {
+    const meta = parseEmployeeMeta(m);
     setStoresList(getStoresForCluster(activeStoreId));
     setEditingMember(m);
     setEditType((m.type as any) || 'KARYAWAN');
@@ -235,6 +263,10 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     setEditName(m.name);
     setEditPhone(m.phone && m.phone !== '-' ? m.phone : '');
     setEditAddress(formatCustomerAddressDisplay(m.address) !== '-' ? formatCustomerAddressDisplay(m.address) : '');
+    setEditUnitProfile(meta.unit_profile || 'MSL INTI-1');
+    setEditAfdeling(meta.afdeling || 'UMUM');
+    setEditJobCode(meta.job_code && meta.job_code !== '-' ? meta.job_code : '');
+    setEditEmpStatus(meta.emp_status && meta.emp_status !== '-' ? meta.emp_status : '');
     setEditCreditLimit(m.credit_limit || 0);
     setEditAllowance(Math.min(2000000, m.monthly_allowance !== undefined ? m.monthly_allowance : (m.type === 'KARYAWAN' ? 2000000 : 0)));
     setEditDepositBalance(Math.min(2000000, m.deposit_balance !== undefined ? m.deposit_balance : (m.type === 'KARYAWAN' ? 2000000 : 0)));
@@ -255,6 +287,9 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     setNewName('');
     setNewPhone('');
     setNewAddress('');
+    setNewUnitProfile(activeStoreId === 'store-koperasimsl-cabang' ? 'MSL MILL-1' : 'MSL INTI-1');
+    setNewAfdeling('BIBITAN');
+    setNewJobCode('');
     setNewCreditLimit(1500000);
     setNewAllowance(2000000);
     setNewInitialDeposit(2000000);
@@ -262,6 +297,112 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     setNewStoreId(getCurrentActiveStoreId());
     setNewAccessScope('ALL_STORES');
     setDeleteConfirmId(null);
+  };
+
+  const availableUnits = React.useMemo(
+    () => getAvailableEmployeeUnits(members),
+    [members, locationVersion]
+  );
+
+  const availableAfdelings = React.useMemo(
+    () => getAvailableEmployeeAfdelings(members),
+    [members, locationVersion]
+  );
+
+  const handleQuickPromptAddUnit = (onSelect?: (unit: string) => void) => {
+    const val = window.prompt('📍 TAMBAH LOKASI / UNIT KEBUN BARU:\n\nMasukkan nama Unit / Lokasi (contoh: MSL INTI-2, MSL PLASMA, ESTATE BARU):');
+    if (!val || !val.trim()) return;
+    const clean = val.trim().toUpperCase();
+    addCustomEmployeeUnit(clean);
+    setLocationVersion((v) => v + 1);
+    if (onSelect) onSelect(clean);
+    showToast(`✅ Lokasi Unit "${clean}" berhasil ditambahkan!`);
+  };
+
+  const handleQuickPromptAddAfdeling = (onSelect?: (afd: string) => void) => {
+    const val = window.prompt('📍 TAMBAH AFDELING ACTUAL / LOKASI DIVISI BARU:\n\nMasukkan nama Afdeling Actual (contoh: BIBITAN, SECURITY SITE, TANGKOS, INFRA, WORKSHOP, STONE CRUSHER, GUDANG HANDAK, RND, HAULING, LA, SHE):');
+    if (!val || !val.trim()) return;
+    const clean = val.replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+    addCustomEmployeeAfdeling(clean);
+    setLocationVersion((v) => v + 1);
+    if (onSelect) onSelect(clean);
+    showToast(`✅ Afdeling Actual "${clean}" berhasil ditambahkan!`);
+  };
+
+  const handleRenameUnitEverywhere = async (oldUnit: string, newUnitRaw: string) => {
+    const cleanNew = newUnitRaw.trim().toUpperCase();
+    if (!cleanNew) return;
+    renameCustomEmployeeUnit(oldUnit, cleanNew);
+    setLocationVersion((v) => v + 1);
+    setEditingUnitOld(null);
+    setEditingUnitValue('');
+
+    if (oldUnit.toUpperCase() !== cleanNew) {
+      const affected = members.filter((m) => parseEmployeeMeta(m).unit_profile.toUpperCase() === oldUnit.toUpperCase());
+      for (const m of affected) {
+        const meta = parseEmployeeMeta(m);
+        const formattedAddr = buildEmployeeLocationAddress({
+          unit_profile: cleanNew,
+          afdeling: meta.afdeling,
+          job_code: meta.job_code,
+          emp_status: meta.emp_status,
+        });
+        const updated = preserveCustomerSecurityMetadata(
+          {
+            ...m,
+            unit_profile: cleanNew,
+            afdeling: meta.afdeling,
+            address: formattedAddr,
+            notes: `${cleanNew} | Afdeling ${meta.afdeling}${meta.job_code && meta.job_code !== '-' ? ` | ${meta.job_code}` : ''}`,
+            updated_at: new Date().toISOString(),
+          },
+          m
+        );
+        await syncService.syncCustomerChange(updated);
+      }
+      if (affected.length > 0) {
+        await loadMembers();
+      }
+      showToast(`✅ Lokasi Unit "${oldUnit}" diubah menjadi "${cleanNew}" (${affected.length} anggota diperbarui).`);
+    }
+  };
+
+  const handleRenameAfdelingEverywhere = async (oldAfd: string, newAfdRaw: string) => {
+    const cleanNew = newAfdRaw.replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+    if (!cleanNew) return;
+    renameCustomEmployeeAfdeling(oldAfd, cleanNew);
+    setLocationVersion((v) => v + 1);
+    setEditingAfdOld(null);
+    setEditingAfdValue('');
+
+    if (oldAfd.toUpperCase() !== cleanNew) {
+      const affected = members.filter((m) => parseEmployeeMeta(m).afdeling.toUpperCase() === oldAfd.toUpperCase());
+      for (const m of affected) {
+        const meta = parseEmployeeMeta(m);
+        const formattedAddr = buildEmployeeLocationAddress({
+          unit_profile: meta.unit_profile,
+          afdeling: cleanNew,
+          job_code: meta.job_code,
+          emp_status: meta.emp_status,
+        });
+        const updated = preserveCustomerSecurityMetadata(
+          {
+            ...m,
+            unit_profile: meta.unit_profile,
+            afdeling: cleanNew,
+            address: formattedAddr,
+            notes: `${meta.unit_profile} | Afdeling ${cleanNew}${meta.job_code && meta.job_code !== '-' ? ` | ${meta.job_code}` : ''}`,
+            updated_at: new Date().toISOString(),
+          },
+          m
+        );
+        await syncService.syncCustomerChange(updated);
+      }
+      if (affected.length > 0) {
+        await loadMembers();
+      }
+      showToast(`✅ Afdeling Actual "${oldAfd}" diubah menjadi "${cleanNew}" (${affected.length} anggota diperbarui).`);
+    }
   };
 
   // Reset Semua Karyawan ke Rp 2.000.000
@@ -435,6 +576,30 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       const oldStoreId = normalizeStoreId(editingMember.store_id);
       const isBranchMoved = targetStoreId !== oldStoreId;
 
+      const cleanUnit = (editUnitProfile || 'MSL INTI-1').trim().toUpperCase();
+      const cleanAfd = (editAfdeling || 'UMUM').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+      const cleanJob = editJobCode.trim();
+      const cleanStatus = editEmpStatus.trim();
+
+      addCustomEmployeeUnit(cleanUnit);
+      addCustomEmployeeAfdeling(cleanAfd);
+      setLocationVersion((v) => v + 1);
+
+      const resolvedAddress =
+        editType === 'KARYAWAN'
+          ? buildEmployeeLocationAddress({
+              unit_profile: cleanUnit,
+              afdeling: cleanAfd,
+              job_code: cleanJob,
+              emp_status: cleanStatus,
+            })
+          : formatCustomerAddressDisplay(editAddress.trim() || `${cleanUnit} • Afd ${cleanAfd}`);
+
+      const resolvedNotes =
+        editType === 'KARYAWAN'
+          ? editNotes.trim() || `${cleanUnit} | Afdeling ${cleanAfd}${cleanJob ? ` | ${cleanJob}` : ''}`
+          : editNotes.trim();
+
       const updatedMember = preserveCustomerSecurityMetadata(
         {
           ...editingMember,
@@ -445,11 +610,15 @@ export const MemberModal: React.FC<MemberModalProps> = ({
           code: editCode.trim() || editingMember.code || `PLG-${Date.now().toString().slice(-4)}`,
           name: editName.trim(),
           phone: editPhone.trim() || '-',
-          address: formatCustomerAddressDisplay(editAddress.trim() || '-'),
+          address: resolvedAddress,
+          unit_profile: editType === 'KARYAWAN' ? cleanUnit : (editUnitProfile ? cleanUnit : undefined),
+          afdeling: editType === 'KARYAWAN' ? cleanAfd : (editAfdeling ? cleanAfd : undefined),
+          job_code: editType === 'KARYAWAN' ? (cleanJob || '-') : undefined,
+          emp_status: editType === 'KARYAWAN' ? (cleanStatus || '-') : undefined,
           credit_limit: editType === 'KARYAWAN' ? clampEmployeeAllowance(editAllowance) : (Number(editCreditLimit) || 0),
           monthly_allowance: editType === 'KARYAWAN' ? Math.min(2000000, Math.max(0, Number(editAllowance) || 2000000)) : undefined,
           deposit_balance: editType === 'KARYAWAN' ? Math.min(2000000, Math.max(0, Number(editDepositBalance) || 0)) : (Number(editDepositBalance) || 0),
-          notes: editNotes.trim(),
+          notes: resolvedNotes,
           updated_at: new Date().toISOString()
         },
         editingMember
@@ -467,7 +636,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       showToast(
         isBranchMoved
           ? `Mutasi berhasil: "${updatedMember.name}" dipindahkan ke ${getStoreDisplayName(targetStoreId)}!`
-          : `Data ${updatedMember.type === 'KARYAWAN' ? 'karyawan' : 'pelanggan'} "${updatedMember.name}" berhasil disimpan!`
+          : `Data & Lokasi (${cleanUnit} • Afd ${cleanAfd}) untuk "${updatedMember.name}" berhasil disimpan!`
       );
     } catch (err) {
       console.error('Gagal menyimpan perubahan pelanggan:', err);
@@ -484,6 +653,23 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       const newId = `cust-${Date.now()}`;
       const finalCode = newCode.trim() || `KOP-${String(members.length + 1).padStart(3, '0')}`;
       const targetStoreId = normalizeStoreId(newStoreId);
+      const cleanUnit = (newUnitProfile || 'MSL INTI-1').trim().toUpperCase();
+      const cleanAfd = (newAfdeling || 'UMUM').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+      const cleanJob = newJobCode.trim();
+
+      addCustomEmployeeUnit(cleanUnit);
+      addCustomEmployeeAfdeling(cleanAfd);
+      setLocationVersion((v) => v + 1);
+
+      const resolvedAddress =
+        newType === 'KARYAWAN'
+          ? buildEmployeeLocationAddress({
+              unit_profile: cleanUnit,
+              afdeling: cleanAfd,
+              job_code: cleanJob,
+            })
+          : (newAddress.trim() || `${cleanUnit} • Afd ${cleanAfd}`);
+
       const newMember: Customer = {
         id: newId,
         store_id: targetStoreId,
@@ -493,13 +679,16 @@ export const MemberModal: React.FC<MemberModalProps> = ({
         code: finalCode,
         name: newName.trim(),
         phone: newPhone.trim() || '-',
-        address: newAddress.trim() || '-',
+        address: resolvedAddress,
+        unit_profile: newType === 'KARYAWAN' ? cleanUnit : undefined,
+        afdeling: newType === 'KARYAWAN' ? cleanAfd : undefined,
+        job_code: newType === 'KARYAWAN' ? (cleanJob || '-') : undefined,
         credit_limit: Number(newCreditLimit) || 0,
         current_debt: 0,
         monthly_allowance: newType === 'KARYAWAN' ? Math.min(2000000, Math.max(0, Number(newAllowance) || 2000000)) : undefined,
         deposit_balance: newType === 'KARYAWAN' ? Math.min(2000000, Math.max(0, Number(newInitialDeposit) || 2000000)) : 0,
         last_allowance_reset: newType === 'KARYAWAN' ? new Date().toISOString().slice(0, 7) : undefined,
-        notes: newNotes.trim(),
+        notes: newNotes.trim() || (newType === 'KARYAWAN' ? `${cleanUnit} | Afdeling ${cleanAfd}${cleanJob ? ` | ${cleanJob}` : ''}` : ''),
         created_at: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
@@ -531,29 +720,27 @@ export const MemberModal: React.FC<MemberModalProps> = ({
     }
   };
 
-  const unitAfdOptions = Array.from(
-    new Set(
-      members
-        .filter((m) => m.type === 'KARYAWAN')
-        .map((m) => {
-          const meta = parseEmployeeMeta(m);
-          return `${meta.unit_profile} • Afd ${meta.afdeling}`;
-        })
-    )
-  ).sort();
+  const unitAfdOptions = React.useMemo(() => {
+    const afdOpts = availableAfdelings.map((afd) => ({
+      value: `AFD:${afd}`,
+      label: `📍 Afdeling Actual: ${afd}`,
+    }));
+    const comboSet = new Set<string>();
+    members
+      .filter((m) => m.type === 'KARYAWAN')
+      .forEach((m) => {
+        const meta = parseEmployeeMeta(m);
+        comboSet.add(`${meta.unit_profile} • Afd ${meta.afdeling}`);
+      });
+    const comboOpts = Array.from(comboSet)
+      .sort()
+      .map((c) => ({ value: c, label: c }));
+    return [...afdOpts, ...comboOpts];
+  }, [members, availableAfdelings]);
 
-  const printUnitOptions = Array.from(
-    new Set(members.filter((m) => m.type === 'KARYAWAN').map((m) => parseEmployeeMeta(m).unit_profile))
-  ).sort();
+  const printUnitOptions = availableUnits;
 
-  const printAfdOptions = Array.from(
-    new Set(
-      members
-        .filter((m) => m.type === 'KARYAWAN')
-        .filter((m) => printUnitFilter === 'ALL' || parseEmployeeMeta(m).unit_profile === printUnitFilter)
-        .map((m) => parseEmployeeMeta(m).afdeling)
-    )
-  ).sort();
+  const printAfdOptions = availableAfdelings;
 
   const filteredMembers = members.filter((m) => {
     // Isolasi ketat: Pelanggan/karyawan harus berada dalam cluster toko aktif!
@@ -581,7 +768,12 @@ export const MemberModal: React.FC<MemberModalProps> = ({
 
     if (unitAfdFilter !== 'ALL') {
       const meta = parseEmployeeMeta(m);
-      if (`${meta.unit_profile} • Afd ${meta.afdeling}` !== unitAfdFilter) return false;
+      if (unitAfdFilter.startsWith('AFD:')) {
+        const targetAfd = unitAfdFilter.slice(4).toUpperCase();
+        if (meta.afdeling.toUpperCase() !== targetAfd) return false;
+      } else {
+        if (`${meta.unit_profile} • Afd ${meta.afdeling}` !== unitAfdFilter) return false;
+      }
     }
 
     if (branchFilter === 'ALLOWED') {
@@ -910,7 +1102,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
               ]}
             />
 
-            {unitAfdOptions.length > 1 && (
+            {unitAfdOptions.length > 0 && (
               <CustomSelect
                 value={unitAfdFilter}
                 onChange={(val) => {
@@ -918,14 +1110,25 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                   setVisibleLimit(150);
                 }}
                 size="sm"
-                title="Filter Unit Kebun & Afdeling"
-                className="min-w-[195px] max-w-[240px]"
+                title="Filter Unit Kebun & Afdeling Actual"
+                className="min-w-[205px] max-w-[250px]"
                 options={[
-                  { value: 'ALL', label: 'Semua Unit / Afdeling' },
-                  ...unitAfdOptions.map((opt) => ({ value: opt, label: opt })),
+                  { value: 'ALL', label: 'Semua Lokasi / Afdeling' },
+                  ...unitAfdOptions,
                 ]}
               />
             )}
+
+            {/* Tombol Kelola & Tambah Lokasi / Afdeling Actual */}
+            <button
+              type="button"
+              onClick={() => setShowLocationManagerModal(true)}
+              className="px-3 py-1.5 bg-[#7c4e2f] hover:bg-[#633e26] text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-2xs transition-all whitespace-nowrap active:scale-95"
+              title="Tambah & Edit Daftar Lokasi Unit dan Afdeling Actual (BIBITAN, SECURITY SITE, TANGKOS, INFRA, WORKSHOP, dll)"
+            >
+              <MapPin className="w-3.5 h-3.5 text-amber-200" />
+              <span>📍 Kelola Lokasi & Afdeling</span>
+            </button>
 
             {/* Tombol Bagikan Link Portal Kartu HP Karyawan */}
             <button
@@ -1142,6 +1345,106 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 </div>
               </div>
 
+              {/* Seksi Lokasi Unit & Afdeling Actual (Pendaftaran Baru) */}
+              <div className="p-3 bg-white border border-[#dfcebe] rounded-xl space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-[#543c2e] flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#7c4e2f]" />
+                    <span>Lokasi Unit & Afdeling Actual:</span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleQuickPromptAddUnit((u) => setNewUnitProfile(u))}
+                      className="px-2 py-0.5 rounded-lg bg-[#fcf5ed] hover:bg-[#faebd7] text-[#7c4e2f] border border-[#ddc3aa] text-[10px] font-bold"
+                    >
+                      + Tambah Unit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickPromptAddAfdeling((a) => setNewAfdeling(a))}
+                      className="px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold"
+                    >
+                      + Tambah Afdeling
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowLocationManagerModal(true)}
+                      className="px-2 py-0.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-300 text-[10px] font-bold"
+                    >
+                      ✏️ Kelola Daftar Lokasi
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Unit / Lokasi Kebun:</label>
+                    <CustomSelect
+                      value={newUnitProfile}
+                      onChange={(val) => setNewUnitProfile(val)}
+                      size="sm"
+                      options={availableUnits.map((u) => ({ value: u, label: u }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Afdeling Actual / Divisi:</label>
+                    <CustomSelect
+                      value={newAfdeling}
+                      onChange={(val) => setNewAfdeling(val)}
+                      size="sm"
+                      variant="emerald"
+                      options={availableAfdelings.map((a) => ({ value: a, label: a }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#543c2e] block mb-1">
+                      {newType === 'KARYAWAN' ? 'Jabatan / Posisi Kerja:' : 'Alamat Domisili:'}
+                    </label>
+                    {newType === 'KARYAWAN' ? (
+                      <input
+                        type="text"
+                        value={newJobCode}
+                        onChange={(e) => setNewJobCode(e.target.value)}
+                        placeholder="contoh: MANDOR, SECURITY, SUPIR..."
+                        className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium focus:border-[#7c4e2f]"
+                      />
+                    ) : (
+                      <input
+                        type="text"
+                        value={newAddress}
+                        onChange={(e) => setNewAddress(e.target.value)}
+                        placeholder="Alamat lengkap pelanggan..."
+                        className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium focus:border-[#7c4e2f]"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Quick Pills Afdeling Actual (Sesuai Daftar Resmi) */}
+                <div className="pt-1">
+                  <span className="text-[10px] font-bold text-[#856b59] block mb-1">
+                    Pilih Cepat Afdeling Actual:
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {DEFAULT_AFDELING_ACTUAL.map((afd) => (
+                      <button
+                        key={afd}
+                        type="button"
+                        onClick={() => setNewAfdeling(afd)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
+                          newAfdeling.toUpperCase() === afd
+                            ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                            : 'bg-[#fcf9f5] text-[#543c2e] border-[#dfcebe] hover:bg-[#faebd7]'
+                        }`}
+                      >
+                        {afd}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
               <CustomerBranchFields
                 storeId={newStoreId}
                 onStoreIdChange={setNewStoreId}
@@ -1293,6 +1596,109 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                 </div>
               </div>
 
+              {/* Seksi Edit Lokasi Unit & Afdeling Actual */}
+              <div className="p-3 bg-white border border-[#dfcebe] rounded-xl space-y-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-[#543c2e] flex items-center gap-1.5">
+                    <MapPin className="w-3.5 h-3.5 text-[#7c4e2f]" />
+                    <span>Edit Lokasi Unit & Afdeling Actual:</span>
+                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-mono text-[10.5px]">
+                      {editUnitProfile} • Afd {editAfdeling}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleQuickPromptAddUnit((u) => setEditUnitProfile(u))}
+                      className="px-2 py-0.5 rounded-lg bg-[#fcf5ed] hover:bg-[#faebd7] text-[#7c4e2f] border border-[#ddc3aa] text-[10px] font-bold"
+                    >
+                      + Tambah Unit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleQuickPromptAddAfdeling((a) => setEditAfdeling(a))}
+                      className="px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold"
+                    >
+                      + Tambah Afdeling
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowLocationManagerModal(true)}
+                      className="px-2 py-0.5 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-700 border border-stone-300 text-[10px] font-bold"
+                    >
+                      ✏️ Kelola Daftar Lokasi
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Unit / Lokasi Kebun:</label>
+                    <CustomSelect
+                      value={editUnitProfile}
+                      onChange={(val) => setEditUnitProfile(val)}
+                      size="sm"
+                      options={Array.from(new Set([...availableUnits, editUnitProfile])).filter(Boolean).map((u) => ({ value: u, label: u }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Afdeling Actual / Divisi:</label>
+                    <CustomSelect
+                      value={editAfdeling}
+                      onChange={(val) => setEditAfdeling(val)}
+                      size="sm"
+                      variant="emerald"
+                      options={Array.from(new Set([...availableAfdelings, editAfdeling])).filter(Boolean).map((a) => ({ value: a, label: a }))}
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-[#543c2e] block mb-1">
+                      {editType === 'KARYAWAN' ? 'Jabatan / Posisi Kerja:' : 'Alamat Domisili:'}
+                    </label>
+                    {editType === 'KARYAWAN' ? (
+                      <input
+                        type="text"
+                        value={editJobCode}
+                        onChange={(e) => setEditJobCode(e.target.value)}
+                        placeholder="contoh: MANDOR PANEN, SECURITY, SUPIR..."
+                        className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium focus:border-[#7c4e2f]"
+                      />
+                    ) : (
+                      <input
+                        type="text"
+                        value={editAddress}
+                        onChange={(e) => setEditAddress(e.target.value)}
+                        placeholder="Alamat lengkap pelanggan..."
+                        className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium focus:border-[#7c4e2f]"
+                      />
+                    )}
+                  </div>
+                </div>
+
+                {/* Quick Pills Afdeling Actual (Sesuai Daftar Resmi) */}
+                <div className="pt-1">
+                  <span className="text-[10px] font-bold text-[#856b59] block mb-1">
+                    Pilih Cepat Afdeling Actual:
+                  </span>
+                  <div className="flex flex-wrap gap-1">
+                    {DEFAULT_AFDELING_ACTUAL.map((afd) => (
+                      <button
+                        key={afd}
+                        type="button"
+                        onClick={() => setEditAfdeling(afd)}
+                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
+                          editAfdeling.toUpperCase() === afd
+                            ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                            : 'bg-[#fcf9f5] text-[#543c2e] border-[#dfcebe] hover:bg-[#faebd7]'
+                        }`}
+                      >
+                        {afd}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
               <CustomerBranchFields
                 storeId={editStoreId}
                 onStoreIdChange={setEditStoreId}
@@ -1416,11 +1822,35 @@ export const MemberModal: React.FC<MemberModalProps> = ({
                               {m.notes && m.type !== 'KARYAWAN' && <div className="text-[11px] text-[#856b59] mt-0.5">{m.notes}</div>}
                             </td>
 
-                            {/* Kontak & Alamat */}
+                            {/* Kontak & Alamat / Lokasi Afdeling */}
                             <td className="py-3 px-4 whitespace-nowrap text-[#543c2e]">
-                              <div className="flex items-center space-x-1.5 text-xs text-[#332219] font-medium max-w-[280px] truncate">
+                              <div className="flex items-center space-x-1.5 text-xs text-[#332219] font-medium">
                                 <MapPin className="w-3.5 h-3.5 text-[#8c7766] shrink-0" />
-                                <span className="truncate">{formatCustomerAddressDisplay(m.address)}</span>
+                                {m.type === 'KARYAWAN' ? (
+                                  <div className="flex items-center gap-1 flex-wrap">
+                                    <span className="px-2 py-0.5 rounded-md bg-[#fcf5ed] text-[#7c4e2f] border border-[#eed7c4] font-bold text-[11px]">
+                                      {meta.unit_profile}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 font-extrabold text-[11px]">
+                                      Afd: {meta.afdeling}
+                                    </span>
+                                    {meta.job_code && meta.job_code !== '-' && (
+                                      <span className="text-[11px] text-[#856b59] truncate max-w-[140px]">
+                                        • {meta.job_code}
+                                      </span>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => startEdit(m)}
+                                      className="p-1 rounded-md text-[#7c4e2f] hover:bg-[#faebd7] transition-colors"
+                                      title={`Ubah Lokasi / Afdeling Actual untuk ${m.name}`}
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="truncate max-w-[260px]">{formatCustomerAddressDisplay(m.address)}</span>
+                                )}
                               </div>
                               {m.phone && m.phone.trim() !== '-' && (
                                 <div className="flex items-center space-x-1.5 text-[11px] text-[#856b59] mt-0.5 tabular-nums">
@@ -1889,6 +2319,305 @@ export const MemberModal: React.FC<MemberModalProps> = ({
             showToast(`Top Up untuk "${updatedCust.name}" berhasil! Saldo baru: ${formatRupiah(updatedCust.deposit_balance || 0)}`);
           }}
         />
+      )}
+
+      {/* Modal Kelola Lokasi Unit & Afdeling Actual */}
+      {showLocationManagerModal && (
+        <div className="fixed inset-0 z-[75] bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-[#fcf9f5] border border-[#e4d5c7] rounded-3xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+            {/* Header */}
+            <div className="px-5 py-4 bg-gradient-to-r from-[#7c4e2f] to-[#96633b] text-white flex items-center justify-between shrink-0">
+              <div className="flex items-center space-x-3">
+                <div className="p-2 rounded-xl bg-[#5e381f] text-amber-200 border border-[#a6744c]">
+                  <MapPin className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="font-black text-base text-white">Kelola Daftar Lokasi Unit & Afdeling Actual</h4>
+                  <p className="text-xs text-[#fcefe3]">Tambah lokasi baru atau edit nama Afdeling Actual (otomatis memperbarui data anggota terkait)</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLocationManagerModal(false)}
+                className="px-3 py-1.5 rounded-xl bg-[#5e381f] hover:bg-[#492b17] text-white text-xs font-bold flex items-center gap-1"
+              >
+                <X className="w-4 h-4" />
+                <span>Tutup</span>
+              </button>
+            </div>
+
+            {/* Body: 2 Columns (Afdeling Actual & Unit Lokasi) */}
+            <div className="p-5 overflow-y-auto flex-1 grid grid-cols-1 md:grid-cols-2 gap-5 text-xs">
+              {/* Column 1: Afdeling Actual */}
+              <div className="bg-white border border-[#e4d5c7] rounded-2xl p-4 flex flex-col space-y-3 shadow-2xs">
+                <div>
+                  <h5 className="font-extrabold text-sm text-emerald-900 flex items-center justify-between">
+                    <span>Daftar Afdeling Actual ({availableAfdelings.length})</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                      Afdeling / Divisi
+                    </span>
+                  </h5>
+                  <p className="text-[11px] text-[#856b59] mt-0.5">
+                    Contoh: BIBITAN, SECURITY SITE, TANGKOS, INFRA, WORKSHOP, UMUM, STONE CRUSHER, GUDANG HANDAK, RND, HAULING, LA, SHE
+                  </p>
+                </div>
+
+                {/* Add new Afdeling Actual */}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newAfdelingInput}
+                    onChange={(e) => setNewAfdelingInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const clean = newAfdelingInput.replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+                        if (!clean) return;
+                        addCustomEmployeeAfdeling(clean);
+                        setNewAfdelingInput('');
+                        setLocationVersion((v) => v + 1);
+                        showToast(`✅ Afdeling Actual "${clean}" berhasil ditambahkan!`);
+                      }
+                    }}
+                    placeholder="Ketik Afdeling Actual baru..."
+                    className="flex-1 px-3 py-2 rounded-xl border border-[#dfcebe] bg-[#fcf9f5] text-xs font-bold uppercase focus:outline-none focus:border-emerald-700"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = newAfdelingInput.replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+                      if (!clean) return;
+                      addCustomEmployeeAfdeling(clean);
+                      setNewAfdelingInput('');
+                      setLocationVersion((v) => v + 1);
+                      showToast(`✅ Afdeling Actual "${clean}" berhasil ditambahkan!`);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-bold flex items-center gap-1 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Tambah</span>
+                  </button>
+                </div>
+
+                {/* List of Afdelings */}
+                <div className="divide-y divide-[#f0e4d7] max-h-80 overflow-y-auto pr-1 custom-scroll border border-[#f0e4d7] rounded-xl">
+                  {availableAfdelings.map((afd) => {
+                    const isEditingThis = editingAfdOld === afd;
+                    const memberCount = members.filter((m) => parseEmployeeMeta(m).afdeling.toUpperCase() === afd.toUpperCase()).length;
+                    return (
+                      <div key={afd} className="p-2.5 flex items-center justify-between gap-2 hover:bg-[#fcf8f4]">
+                        {isEditingThis ? (
+                          <div className="flex items-center gap-1.5 flex-1">
+                            <input
+                              type="text"
+                              value={editingAfdValue}
+                              onChange={(e) => setEditingAfdValue(e.target.value)}
+                              className="flex-1 px-2.5 py-1 rounded-lg border border-emerald-500 bg-white font-bold text-xs uppercase"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRenameAfdelingEverywhere(afd, editingAfdValue)}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-700 text-white font-bold text-[11px]"
+                            >
+                              Simpan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingAfdOld(null);
+                                setEditingAfdValue('');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-stone-200 text-stone-700 font-bold text-[11px]"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold text-xs text-[#332219]">{afd}</span>
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#f5ece3] text-[#7c4e2f] font-bold">
+                                {memberCount} anggota
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingAfdOld(afd);
+                                  setEditingAfdValue(afd);
+                                }}
+                                className="p-1.5 rounded-lg text-[#7c4e2f] hover:bg-[#faebd7]"
+                                title={`Edit nama Afdeling ${afd}`}
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              {memberCount === 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    deleteCustomEmployeeAfdeling(afd);
+                                    setLocationVersion((v) => v + 1);
+                                    showToast(`Afdeling "${afd}" dihapus dari daftar pilihan.`);
+                                  }}
+                                  className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50"
+                                  title={`Hapus Afdeling ${afd}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Column 2: Unit / Lokasi Kebun */}
+              <div className="bg-white border border-[#e4d5c7] rounded-2xl p-4 flex flex-col space-y-3 shadow-2xs">
+                <div>
+                  <h5 className="font-extrabold text-sm text-[#7c4e2f] flex items-center justify-between">
+                    <span>Daftar Unit / Lokasi Kebun ({availableUnits.length})</span>
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#faebd7] text-[#7c4e2f] font-bold">
+                      Unit Lokasi
+                    </span>
+                  </h5>
+                  <p className="text-[11px] text-[#856b59] mt-0.5">
+                    Contoh: MSL INTI-1, MSL PLASMA MUNGGU, MSL PLASMA TOYU, MSL PLASMA TUALAN, MSL MILL-1
+                  </p>
+                </div>
+
+                {/* Add new Unit */}
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={newUnitInput}
+                    onChange={(e) => setNewUnitInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const clean = newUnitInput.trim().toUpperCase();
+                        if (!clean) return;
+                        addCustomEmployeeUnit(clean);
+                        setNewUnitInput('');
+                        setLocationVersion((v) => v + 1);
+                        showToast(`✅ Lokasi Unit "${clean}" berhasil ditambahkan!`);
+                      }
+                    }}
+                    placeholder="Ketik nama Unit / Lokasi baru..."
+                    className="flex-1 px-3 py-2 rounded-xl border border-[#dfcebe] bg-[#fcf9f5] text-xs font-bold uppercase focus:outline-none focus:border-[#7c4e2f]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const clean = newUnitInput.trim().toUpperCase();
+                      if (!clean) return;
+                      addCustomEmployeeUnit(clean);
+                      setNewUnitInput('');
+                      setLocationVersion((v) => v + 1);
+                      showToast(`✅ Lokasi Unit "${clean}" berhasil ditambahkan!`);
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-[#7c4e2f] hover:bg-[#633e26] text-white font-bold flex items-center gap-1 shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Tambah</span>
+                  </button>
+                </div>
+
+                {/* List of Units */}
+                <div className="divide-y divide-[#f0e4d7] max-h-80 overflow-y-auto pr-1 custom-scroll border border-[#f0e4d7] rounded-xl">
+                  {availableUnits.map((unit) => {
+                    const isEditingThis = editingUnitOld === unit;
+                    const memberCount = members.filter((m) => parseEmployeeMeta(m).unit_profile.toUpperCase() === unit.toUpperCase()).length;
+                    return (
+                      <div key={unit} className="p-2.5 flex items-center justify-between gap-2 hover:bg-[#fcf8f4]">
+                        {isEditingThis ? (
+                          <div className="flex items-center gap-1.5 flex-1">
+                            <input
+                              type="text"
+                              value={editingUnitValue}
+                              onChange={(e) => setEditingUnitValue(e.target.value)}
+                              className="flex-1 px-2.5 py-1 rounded-lg border border-[#7c4e2f] bg-white font-bold text-xs uppercase"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRenameUnitEverywhere(unit, editingUnitValue)}
+                              className="px-2.5 py-1 rounded-lg bg-[#7c4e2f] text-white font-bold text-[11px]"
+                            >
+                              Simpan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingUnitOld(null);
+                                setEditingUnitValue('');
+                              }}
+                              className="px-2 py-1 rounded-lg bg-stone-200 text-stone-700 font-bold text-[11px]"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold text-xs text-[#332219]">{unit}</span>
+                              <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#f5ece3] text-[#7c4e2f] font-bold">
+                                {memberCount} anggota
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingUnitOld(unit);
+                                  setEditingUnitValue(unit);
+                                }}
+                                className="p-1.5 rounded-lg text-[#7c4e2f] hover:bg-[#faebd7]"
+                                title={`Edit nama Unit ${unit}`}
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              {memberCount === 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    deleteCustomEmployeeUnit(unit);
+                                    setLocationVersion((v) => v + 1);
+                                    showToast(`Unit "${unit}" dihapus dari daftar pilihan.`);
+                                  }}
+                                  className="p-1.5 rounded-lg text-stone-400 hover:text-rose-600 hover:bg-rose-50"
+                                  title={`Hapus Unit ${unit}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            {/* Footer */}
+            <div className="px-5 py-3 bg-[#f5ece3] border-t border-[#e4d5c7] flex items-center justify-between text-xs text-[#543c2e]">
+              <span>💡 Klik ikon pensil untuk mengedit nama Afdeling Actual atau Unit Lokasi.</span>
+              <button
+                type="button"
+                onClick={() => setShowLocationManagerModal(false)}
+                className="px-4 py-1.5 rounded-xl bg-[#7c4e2f] hover:bg-[#633e26] text-white font-bold"
+              >
+                Selesai
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* FULL-SCREEN WORKSPACE: Bagikan Link Portal Kartu HP Karyawan */}

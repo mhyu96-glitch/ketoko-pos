@@ -6,6 +6,224 @@ export type CustomerAccessScope = 'HOME_ONLY' | 'ALL_STORES';
 /** Plafon maksimal saldo kuota belanja bulanan karyawan Koperasi (Rp 2.000.000, reset tiap tanggal 1) */
 export const MAX_EMPLOYEE_ALLOWANCE = 2000000;
 
+/** Daftar Unit / Lokasi Kebun & Pabrik bawaan Koperasi PT. MSL */
+export const DEFAULT_EMPLOYEE_UNITS: string[] = [
+  'MSL INTI-1',
+  'MSL PLASMA MUNGGU',
+  'MSL PLASMA TOYU',
+  'MSL PLASMA TUALAN',
+  'MSL MILL-1',
+];
+
+/** Daftar Afdeling Actual (sesuai daftar resmi Koperasi) + Afdeling Kebun */
+export const DEFAULT_AFDELING_ACTUAL: string[] = [
+  'BIBITAN',
+  'SECURITY SITE',
+  'TANGKOS',
+  'INFRA',
+  'WORKSHOP',
+  'UMUM',
+  'STONE CRUSHER',
+  'GUDANG HANDAK',
+  'RND',
+  'HAULING',
+  'LA',
+  'SHE',
+];
+
+export const DEFAULT_EMPLOYEE_AFDELINGS: string[] = [
+  ...DEFAULT_AFDELING_ACTUAL,
+  'A',
+  'B',
+  'C',
+  'D',
+  'E',
+  'F',
+  'G',
+  'H',
+  'I',
+  'J',
+  'K',
+  'L',
+  'MUNGGU',
+  'TOYU',
+  'TUALAN',
+  'MILL',
+];
+
+const CUSTOM_LOCATIONS_STORAGE_KEY = 'ketoko_custom_employee_locations_v1';
+
+export interface CustomEmployeeLocationsConfig {
+  units: string[];
+  afdelings: string[];
+  hiddenUnits?: string[];
+  hiddenAfdelings?: string[];
+}
+
+export function loadCustomEmployeeLocations(): CustomEmployeeLocationsConfig {
+  try {
+    if (typeof window === 'undefined') {
+      return { units: [...DEFAULT_EMPLOYEE_UNITS], afdelings: [...DEFAULT_EMPLOYEE_AFDELINGS] };
+    }
+    const raw = localStorage.getItem(CUSTOM_LOCATIONS_STORAGE_KEY);
+    if (!raw) {
+      return { units: [...DEFAULT_EMPLOYEE_UNITS], afdelings: [...DEFAULT_EMPLOYEE_AFDELINGS] };
+    }
+    const parsed = JSON.parse(raw) as Partial<CustomEmployeeLocationsConfig>;
+    const hiddenUnits = new Set((parsed.hiddenUnits || []).map((s) => s.trim().toUpperCase()));
+    const hiddenAfdelings = new Set((parsed.hiddenAfdelings || []).map((s) => s.trim().toUpperCase()));
+
+    const unitSet = new Set<string>();
+    for (const u of [...DEFAULT_EMPLOYEE_UNITS, ...(parsed.units || [])]) {
+      const clean = String(u || '').trim().toUpperCase();
+      if (clean && !hiddenUnits.has(clean)) unitSet.add(clean);
+    }
+
+    const afdSet = new Set<string>();
+    for (const a of [...DEFAULT_EMPLOYEE_AFDELINGS, ...(parsed.afdelings || [])]) {
+      const clean = String(a || '').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+      if (clean && !hiddenAfdelings.has(clean)) afdSet.add(clean);
+    }
+
+    return {
+      units: Array.from(unitSet),
+      afdelings: Array.from(afdSet),
+      hiddenUnits: Array.from(hiddenUnits),
+      hiddenAfdelings: Array.from(hiddenAfdelings),
+    };
+  } catch {
+    return { units: [...DEFAULT_EMPLOYEE_UNITS], afdelings: [...DEFAULT_EMPLOYEE_AFDELINGS] };
+  }
+}
+
+export function saveCustomEmployeeLocations(cfg: CustomEmployeeLocationsConfig): void {
+  try {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem(CUSTOM_LOCATIONS_STORAGE_KEY, JSON.stringify(cfg));
+      window.dispatchEvent(new CustomEvent('ketoko_employee_locations_updated', { detail: cfg }));
+    }
+  } catch {}
+}
+
+export function getAvailableEmployeeUnits(customers?: Partial<Customer>[]): string[] {
+  const cfg = loadCustomEmployeeLocations();
+  const hidden = new Set((cfg.hiddenUnits || []).map((s) => s.toUpperCase()));
+  const set = new Set<string>(cfg.units);
+  if (Array.isArray(customers)) {
+    for (const c of customers) {
+      if (!c) continue;
+      const meta = parseEmployeeMeta(c);
+      const u = String(meta.unit_profile || '').trim().toUpperCase();
+      if (u && u !== '-' && !hidden.has(u)) set.add(u);
+    }
+  }
+  return Array.from(set);
+}
+
+export function getAvailableEmployeeAfdelings(customers?: Partial<Customer>[]): string[] {
+  const cfg = loadCustomEmployeeLocations();
+  const hidden = new Set((cfg.hiddenAfdelings || []).map((s) => s.toUpperCase()));
+  const set = new Set<string>(cfg.afdelings);
+  if (Array.isArray(customers)) {
+    for (const c of customers) {
+      if (!c) continue;
+      const meta = parseEmployeeMeta(c);
+      const a = String(meta.afdeling || '').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+      if (a && a !== '-' && !hidden.has(a)) set.add(a);
+    }
+  }
+  return Array.from(set);
+}
+
+export function addCustomEmployeeUnit(unitName: string): string[] {
+  const clean = String(unitName || '').trim().toUpperCase();
+  const cfg = loadCustomEmployeeLocations();
+  if (!clean) return cfg.units;
+  const hidden = (cfg.hiddenUnits || []).filter((u) => u.toUpperCase() !== clean);
+  const units = Array.from(new Set([clean, ...cfg.units]));
+  saveCustomEmployeeLocations({ ...cfg, units, hiddenUnits: hidden });
+  return units;
+}
+
+export function renameCustomEmployeeUnit(oldName: string, newName: string): string[] {
+  const oldClean = String(oldName || '').trim().toUpperCase();
+  const newClean = String(newName || '').trim().toUpperCase();
+  const cfg = loadCustomEmployeeLocations();
+  if (!oldClean || !newClean) return cfg.units;
+  const units = Array.from(
+    new Set(cfg.units.map((u) => (u.toUpperCase() === oldClean ? newClean : u)))
+  );
+  if (!units.includes(newClean)) units.unshift(newClean);
+  const hidden = Array.from(new Set([...(cfg.hiddenUnits || []).filter((u) => u !== newClean), ...(oldClean !== newClean ? [oldClean] : [])]));
+  saveCustomEmployeeLocations({ ...cfg, units, hiddenUnits: hidden });
+  return units;
+}
+
+export function deleteCustomEmployeeUnit(unitName: string): string[] {
+  const clean = String(unitName || '').trim().toUpperCase();
+  const cfg = loadCustomEmployeeLocations();
+  if (!clean) return cfg.units;
+  const units = cfg.units.filter((u) => u.toUpperCase() !== clean);
+  const hidden = Array.from(new Set([...(cfg.hiddenUnits || []), clean]));
+  saveCustomEmployeeLocations({ ...cfg, units, hiddenUnits: hidden });
+  return units;
+}
+
+export function addCustomEmployeeAfdeling(afdName: string): string[] {
+  const clean = String(afdName || '').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+  const cfg = loadCustomEmployeeLocations();
+  if (!clean) return cfg.afdelings;
+  const hidden = (cfg.hiddenAfdelings || []).filter((a) => a.toUpperCase() !== clean);
+  const afdelings = Array.from(new Set([clean, ...cfg.afdelings]));
+  saveCustomEmployeeLocations({ ...cfg, afdelings, hiddenAfdelings: hidden });
+  return afdelings;
+}
+
+export function renameCustomEmployeeAfdeling(oldName: string, newName: string): string[] {
+  const oldClean = String(oldName || '').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+  const newClean = String(newName || '').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+  const cfg = loadCustomEmployeeLocations();
+  if (!oldClean || !newClean) return cfg.afdelings;
+  const afdelings = Array.from(
+    new Set(cfg.afdelings.map((a) => (a.toUpperCase() === oldClean ? newClean : a)))
+  );
+  if (!afdelings.includes(newClean)) afdelings.unshift(newClean);
+  const hidden = Array.from(new Set([...(cfg.hiddenAfdelings || []).filter((a) => a !== newClean), ...(oldClean !== newClean ? [oldClean] : [])]));
+  saveCustomEmployeeLocations({ ...cfg, afdelings, hiddenAfdelings: hidden });
+  return afdelings;
+}
+
+export function deleteCustomEmployeeAfdeling(afdName: string): string[] {
+  const clean = String(afdName || '').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+  const cfg = loadCustomEmployeeLocations();
+  if (!clean) return cfg.afdelings;
+  const afdelings = cfg.afdelings.filter((a) => a.toUpperCase() !== clean);
+  const hidden = Array.from(new Set([...(cfg.hiddenAfdelings || []), clean]));
+  saveCustomEmployeeLocations({ ...cfg, afdelings, hiddenAfdelings: hidden });
+  return afdelings;
+}
+
+export function buildEmployeeLocationAddress(params: {
+  unit_profile?: string;
+  afdeling?: string;
+  job_code?: string;
+  emp_status?: string;
+}): string {
+  const unit = String(params.unit_profile || 'MSL INTI-1').trim().toUpperCase() || 'MSL INTI-1';
+  const afd = String(params.afdeling || 'UMUM').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase() || 'UMUM';
+  const job = String(params.job_code || '').trim();
+  const status = String(params.emp_status || '').trim();
+
+  if (job && job !== '-') {
+    const jobWithStatus =
+      status && status !== '-' && !job.includes(`(${status})`)
+        ? `${job} (${status})`
+        : job;
+    return `${unit} • Afd ${afd} • ${jobWithStatus}`;
+  }
+  return `${unit} • Afd ${afd}`;
+}
+
 export interface BranchAccessCheckResult {
   allowed: boolean;
   homeStoreId: string;

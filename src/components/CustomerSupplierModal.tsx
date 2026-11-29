@@ -28,6 +28,13 @@ import {
   normalizeAccessScope,
   normalizeStoreId,
   preserveCustomerSecurityMetadata,
+  parseEmployeeMeta,
+  DEFAULT_AFDELING_ACTUAL,
+  getAvailableEmployeeUnits,
+  getAvailableEmployeeAfdelings,
+  addCustomEmployeeUnit,
+  addCustomEmployeeAfdeling,
+  buildEmployeeLocationAddress,
   type CustomerAccessScope,
 } from '../utils/customerAccess';
 import { CustomerBranchBadge, CustomerBranchFields } from './CustomerBranchFields';
@@ -67,6 +74,10 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [custAddress, setCustAddress] = useState('');
+  const [custUnitProfile, setCustUnitProfile] = useState<string>('MSL INTI-1');
+  const [custAfdeling, setCustAfdeling] = useState<string>('BIBITAN');
+  const [custJobCode, setCustJobCode] = useState<string>('');
+  const [custLocationVer, setCustLocationVer] = useState<number>(0);
   const [custCreditLimit, setCustCreditLimit] = useState<number>(1000000);
   const [custStoreId, setCustStoreId] = useState<string>(() => getCurrentActiveStoreId());
   const [custOriginalStoreId, setCustOriginalStoreId] = useState<string | null>(null);
@@ -167,10 +178,41 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
     setCustName('');
     setCustPhone('');
     setCustAddress('');
+    setCustUnitProfile('MSL INTI-1');
+    setCustAfdeling('BIBITAN');
+    setCustJobCode('');
     setCustCreditLimit(1000000);
     setCustStoreId(getCurrentActiveStoreId());
     setCustOriginalStoreId(null);
     setCustAccessScope('ALL_STORES');
+  };
+
+  const availableUnits = React.useMemo(
+    () => getAvailableEmployeeUnits(customers),
+    [customers, custLocationVer]
+  );
+
+  const availableAfdelings = React.useMemo(
+    () => getAvailableEmployeeAfdelings(customers),
+    [customers, custLocationVer]
+  );
+
+  const handleQuickAddUnit = () => {
+    const val = window.prompt('📍 TAMBAH LOKASI / UNIT KEBUN BARU:\n\nMasukkan nama Unit / Lokasi:');
+    if (!val || !val.trim()) return;
+    const clean = val.trim().toUpperCase();
+    addCustomEmployeeUnit(clean);
+    setCustLocationVer((v) => v + 1);
+    setCustUnitProfile(clean);
+  };
+
+  const handleQuickAddAfdeling = () => {
+    const val = window.prompt('📍 TAMBAH AFDELING ACTUAL BARU:\n\nMasukkan nama Afdeling Actual (contoh: BIBITAN, SECURITY SITE, TANGKOS, INFRA, WORKSHOP, STONE CRUSHER, GUDANG HANDAK, RND, HAULING, LA, SHE):');
+    if (!val || !val.trim()) return;
+    const clean = val.replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+    addCustomEmployeeAfdeling(clean);
+    setCustLocationVer((v) => v + 1);
+    setCustAfdeling(clean);
   };
 
   // Reset Supplier Form
@@ -192,6 +234,22 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
     try {
       const targetStoreId = normalizeStoreId(custStoreId || activeStoreId);
       const existing = editingCustId ? await db.customers.get(editingCustId) : null;
+      const cleanUnit = (custUnitProfile || 'MSL INTI-1').trim().toUpperCase();
+      const cleanAfd = (custAfdeling || 'UMUM').replace(/^AFD\s*:?\s*/i, '').trim().toUpperCase();
+      const cleanJob = custJobCode.trim();
+      addCustomEmployeeUnit(cleanUnit);
+      addCustomEmployeeAfdeling(cleanAfd);
+      setCustLocationVer((v) => v + 1);
+
+      const isEmp = existing?.type === 'KARYAWAN' || targetStoreId.startsWith('store-koperasimsl');
+      const finalAddress = isEmp
+        ? buildEmployeeLocationAddress({
+            unit_profile: cleanUnit,
+            afdeling: cleanAfd,
+            job_code: cleanJob,
+          })
+        : formatCustomerAddressDisplay(custAddress.trim() || `${cleanUnit} • Afd ${cleanAfd}`);
+
       const targetCust = preserveCustomerSecurityMetadata(
         {
           ...(existing || {}),
@@ -199,11 +257,14 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
           store_id: targetStoreId,
           store_name: getStoreDisplayName(targetStoreId),
           access_scope: normalizeAccessScope(custAccessScope),
-          type: existing?.type || 'MEMBER',
+          type: existing?.type || (isEmp ? 'KARYAWAN' : 'MEMBER'),
           code: custCode.trim() || existing?.code || `PLG-${String(customers.length + 1).padStart(3, '0')}`,
           name: custName.trim(),
           phone: custPhone.trim() || '-',
-          address: formatCustomerAddressDisplay(custAddress.trim() || '-'),
+          address: finalAddress,
+          unit_profile: cleanUnit,
+          afdeling: cleanAfd,
+          job_code: cleanJob || existing?.job_code || '-',
           credit_limit: Number(custCreditLimit) || 0,
           current_debt: existing?.current_debt || 0,
           created_at: existing?.created_at || new Date().toISOString()
@@ -223,6 +284,7 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
 
   // Edit Customer Trigger
   const handleEditCustomer = (c: Customer) => {
+    const meta = parseEmployeeMeta(c);
     setStoresList(getStoredStores());
     setEditingCustId(c.id);
     setCustCode(c.code);
@@ -230,6 +292,9 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
     setCustPhone(c.phone || '');
     const cleanedAddr = formatCustomerAddressDisplay(c.address);
     setCustAddress(cleanedAddr !== '-' ? cleanedAddr : '');
+    setCustUnitProfile(meta.unit_profile || 'MSL INTI-1');
+    setCustAfdeling(meta.afdeling || 'UMUM');
+    setCustJobCode(meta.job_code && meta.job_code !== '-' ? meta.job_code : '');
     setCustCreditLimit(c.credit_limit || 0);
     setCustStoreId(normalizeStoreId(c.store_id));
     setCustOriginalStoreId(normalizeStoreId(c.store_id));
@@ -509,27 +574,94 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div>
-                      <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Alamat Domisili:</label>
-                      <input
-                        type="text"
-                        value={custAddress}
-                        onChange={(e) => setCustAddress(e.target.value)}
-                        placeholder="Alamat rumah/toko pelanggan..."
-                        className="w-full px-3 py-2 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium"
-                      />
+                  <div className="p-3 bg-white border border-[#dfcebe] rounded-xl space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-extrabold text-[#543c2e] flex items-center gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-[#7c4e2f]" />
+                        <span>Lokasi Unit & Afdeling Actual:</span>
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleQuickAddUnit}
+                          className="px-2 py-0.5 rounded-lg bg-[#fcf5ed] hover:bg-[#faebd7] text-[#7c4e2f] border border-[#ddc3aa] text-[10px] font-bold"
+                        >
+                          + Tambah Unit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleQuickAddAfdeling}
+                          className="px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-bold"
+                        >
+                          + Tambah Afdeling
+                        </button>
+                      </div>
                     </div>
-                    <div>
-                      <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Plafon Limit Piutang (Rp):</label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        value={custCreditLimit ? formatNominalDots(custCreditLimit) : ''}
-                        onChange={(e) => setCustCreditLimit(parseNominalDots(e.target.value))}
-                        placeholder="1.000.000"
-                        className="w-full px-3 py-2 text-xs border border-[#dfcebe] rounded-xl bg-white font-mono font-bold"
-                      />
+
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                      <div>
+                        <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Unit / Lokasi:</label>
+                        <CustomSelect
+                          value={custUnitProfile}
+                          onChange={(val) => setCustUnitProfile(val)}
+                          size="sm"
+                          options={Array.from(new Set([...availableUnits, custUnitProfile])).filter(Boolean).map((u) => ({ value: u, label: u }))}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Afdeling Actual:</label>
+                        <CustomSelect
+                          value={custAfdeling}
+                          onChange={(val) => setCustAfdeling(val)}
+                          size="sm"
+                          variant="emerald"
+                          options={Array.from(new Set([...availableAfdelings, custAfdeling])).filter(Boolean).map((a) => ({ value: a, label: a }))}
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Jabatan / Alamat:</label>
+                        <input
+                          type="text"
+                          value={custJobCode || custAddress}
+                          onChange={(e) => {
+                            setCustJobCode(e.target.value);
+                            setCustAddress(e.target.value);
+                          }}
+                          placeholder="Jabatan / detail lokasi..."
+                          className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-medium"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[11px] font-bold text-[#543c2e] block mb-1">Plafon Limit Piutang (Rp):</label>
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={custCreditLimit ? formatNominalDots(custCreditLimit) : ''}
+                          onChange={(e) => setCustCreditLimit(parseNominalDots(e.target.value))}
+                          placeholder="1.000.000"
+                          className="w-full px-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-white font-mono font-bold"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pt-1">
+                      <span className="text-[10px] font-bold text-[#856b59] block mb-1">Pilih Cepat Afdeling Actual:</span>
+                      <div className="flex flex-wrap gap-1">
+                        {DEFAULT_AFDELING_ACTUAL.map((afd) => (
+                          <button
+                            key={afd}
+                            type="button"
+                            onClick={() => setCustAfdeling(afd)}
+                            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
+                              custAfdeling.toUpperCase() === afd
+                                ? 'bg-emerald-700 text-white border-emerald-700 shadow-2xs'
+                                : 'bg-[#fcf9f5] text-[#543c2e] border-[#dfcebe] hover:bg-[#faebd7]'
+                            }`}
+                          >
+                            {afd}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
 

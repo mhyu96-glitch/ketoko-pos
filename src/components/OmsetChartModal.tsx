@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import { 
   X, 
   BarChart3, 
@@ -10,6 +10,14 @@ import {
 import type { Transaction } from '../types';
 import { formatRupiah } from '../services/escposService';
 import { db } from '../db';
+import { resolveStoreFromCurrentHost } from '../config/storeConfig';
+
+const getLocalDateKey = (d: Date = new Date()): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
 
 interface OmsetChartModalProps {
   isOpen: boolean;
@@ -22,11 +30,14 @@ export const OmsetChartModal: React.FC<OmsetChartModalProps> = ({
   onClose,
   transactions: initialTransactions
 }) => {
-  const [period, setPeriod] = useState<'7d' | '30d'>('7d');
+  const [period, setPeriod] = useState<'today' | 'date' | '7d' | '14d'>('today');
+  const [targetDate, setTargetDate] = useState<string>(() => getLocalDateKey());
   const [localTrx, setLocalTrx] = useState<Transaction[]>([]);
 
   React.useEffect(() => {
     if (isOpen) {
+      setPeriod('today');
+      setTargetDate(getLocalDateKey());
       db.transactions.toArray().then(setLocalTrx);
     }
   }, [isOpen]);
@@ -66,30 +77,58 @@ export const OmsetChartModal: React.FC<OmsetChartModalProps> = ({
     };
   }, [isOpen]);
 
+  const rawTransactions = initialTransactions !== undefined ? initialTransactions : localTrx;
+
+  const transactions = useMemo(() => {
+    const activeStoreId = typeof window !== 'undefined'
+      ? (localStorage.getItem('ketoko_active_store_id') || resolveStoreFromCurrentHost().id)
+      : 'store-01';
+    return rawTransactions.filter((t: any) => {
+      if (activeStoreId === 'store-01') {
+        return !t.store_id || t.store_id === 'store-01';
+      }
+      return !t.store_id || t.store_id === activeStoreId;
+    });
+  }, [rawTransactions]);
+
   if (!isOpen) return null;
 
-  const transactions = initialTransactions !== undefined ? initialTransactions : localTrx;
+  const todayKey = getLocalDateKey();
+  const activeSingleDate = period === 'today' ? todayKey : targetDate;
 
-  // Aggregate sales by date
+  // Aggregate sales by local date
   const now = new Date();
-  const daysCount = period === '7d' ? 7 : 14;
   const chartData: { label: string; dateStr: string; omset: number; trxCount: number }[] = [];
 
-  for (let i = daysCount - 1; i >= 0; i--) {
-    const d = new Date();
-    d.setDate(now.getDate() - i);
-    const dateStr = d.toISOString().split('T')[0];
-    const dayLabel = d.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' });
-
-    const dayTrx = transactions.filter((t) => t.created_at.startsWith(dateStr));
+  if (period === 'today' || period === 'date') {
+    const [y, m, d] = activeSingleDate.split('-').map(Number);
+    const dateObj = new Date(y, m - 1, d);
+    const dayLabel = dateObj.toLocaleDateString('id-ID', { weekday: 'long', day: 'numeric', month: 'short', year: 'numeric' });
+    const dayTrx = transactions.filter((t) => getLocalDateKey(new Date(t.created_at)) === activeSingleDate);
     const dayOmset = dayTrx.reduce((sum, t) => sum + t.grand_total, 0);
-
     chartData.push({
       label: dayLabel,
-      dateStr,
+      dateStr: activeSingleDate,
       omset: dayOmset,
       trxCount: dayTrx.length
     });
+  } else {
+    const daysCount = period === '7d' ? 7 : 14;
+    for (let i = daysCount - 1; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const dateStr = getLocalDateKey(d);
+      const dayLabel = d.toLocaleDateString('id-ID', { weekday: 'short', day: 'numeric', month: 'short' });
+
+      const dayTrx = transactions.filter((t) => getLocalDateKey(new Date(t.created_at)) === dateStr);
+      const dayOmset = dayTrx.reduce((sum, t) => sum + t.grand_total, 0);
+
+      chartData.push({
+        label: dayLabel,
+        dateStr,
+        omset: dayOmset,
+        trxCount: dayTrx.length
+      });
+    }
   }
 
   const totalOmset = chartData.reduce((sum, d) => sum + d.omset, 0);
@@ -175,7 +214,36 @@ export const OmsetChartModal: React.FC<OmsetChartModalProps> = ({
                 <p className="text-xs text-[#8a6b53]">Omset harian berdasarkan data transaksi kasir</p>
               </div>
 
-              <div className="flex items-center space-x-1.5 bg-[#f5ebe0] p-1 rounded-xl border border-[#ddc3aa]">
+              <div className="flex flex-wrap items-center gap-1.5 bg-[#f5ebe0] p-1 rounded-xl border border-[#ddc3aa]">
+                <button
+                  onClick={() => {
+                    setPeriod('today');
+                    setTargetDate(todayKey);
+                  }}
+                  className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
+                    period === 'today'
+                      ? 'bg-[#2d5a40] text-white shadow-xs'
+                      : 'text-[#5c3c26] hover:bg-[#ebd7c5]'
+                  }`}
+                >
+                  Hari Ini
+                </button>
+                <input
+                  type="date"
+                  value={activeSingleDate}
+                  onChange={(e) => {
+                    if (e.target.value) {
+                      setTargetDate(e.target.value);
+                      setPeriod(e.target.value === todayKey ? 'today' : 'date');
+                    }
+                  }}
+                  className={`px-2 py-0.5 rounded-lg text-xs font-mono font-bold border ${
+                    period === 'date'
+                      ? 'bg-[#2d5a40] text-white border-[#2d5a40]'
+                      : 'bg-white text-[#3d2617] border-[#ddc3aa]'
+                  }`}
+                  title="Pilih tanggal omset"
+                />
                 <button
                   onClick={() => setPeriod('7d')}
                   className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
@@ -184,17 +252,17 @@ export const OmsetChartModal: React.FC<OmsetChartModalProps> = ({
                       : 'text-[#5c3c26] hover:bg-[#ebd7c5]'
                   }`}
                 >
-                  7 Hari Terakhir
+                  7 Hari
                 </button>
                 <button
-                  onClick={() => setPeriod('30d')}
+                  onClick={() => setPeriod('14d')}
                   className={`px-3 py-1 rounded-lg text-xs font-bold transition-colors ${
-                    period === '30d'
+                    period === '14d'
                       ? 'bg-[#96633b] text-white shadow-xs'
                       : 'text-[#5c3c26] hover:bg-[#ebd7c5]'
                   }`}
                 >
-                  14 Hari Terakhir
+                  14 Hari
                 </button>
               </div>
             </div>
