@@ -13,6 +13,7 @@ import {
   getStoreClusterId,
   getClusterStoreIds,
   isCustomerBelongsToStoreOrCluster,
+  isCooperativeStore,
   MAX_EMPLOYEE_ALLOWANCE,
   clampEmployeeAllowance,
   clampEmployeeBalance,
@@ -217,6 +218,15 @@ export class SyncService {
   private channelReadyPromise: Promise<void> | null = null;
   private realtimeCallbacks: CloudRealtimeCallbacks = {};
   private recentCustomerRefreshAt = new Map<string, number>();
+  private reachabilityCache: { ok: boolean; expiresAt: number; reason?: string } | null = null;
+
+  public getLastCloudIssue(): string | null {
+    return this.reachabilityCache && !this.reachabilityCache.ok ? (this.reachabilityCache.reason || this.lastError) : null;
+  }
+
+  public invalidateReachabilityCache() {
+    this.reachabilityCache = null;
+  }
 
   public wasCustomerRecentlyRefreshed(idOrCode?: string | null, maxAgeMs = 20000): boolean {
     const key = String(idOrCode || '').trim().toLowerCase();
@@ -670,13 +680,17 @@ export class SyncService {
   }
 
   /**
-   * Pre-flight health check cepat (maksimal 3.5 detik).
-   * Mencegah sinkronisasi macet / loading berjam-jam saat server cloud Supabase 522/offline.
+   * Pre-flight health check cepat (maksimal 3.5 detik) dengan cache & circuit-breaker.
+   * Mencegah sinkronisasi macet & menghentikan banjir request saat Supabase terkena 402 (exceed_egress_quota) / 522 / offline.
    */
   async isSupabaseReachable(): Promise<boolean> {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
     const supabase = getSupabaseClient();
     if (!supabase) return false;
+
+    if (this.reachabilityCache && Date.now() < this.reachabilityCache.expiresAt) {
+      return this.reachabilityCache.ok;
+    }
 
     try {
       const controller = new AbortController();
@@ -687,12 +701,37 @@ export class SyncService {
         .abortSignal(controller.signal);
       clearTimeout(timeoutId);
 
-      // Tangani error status server (522 Connection Timed Out, 502 Bad Gateway, 503 Unavailable)
-      if (res.error && (res.status === 522 || res.status === 503 || res.status === 502 || res.status === 0)) {
+      const errMsg = String(res.error?.message || '');
+      if (
+        res.error &&
+        (res.status === 402 ||
+          res.status === 522 ||
+          res.status === 503 ||
+          res.status === 502 ||
+          res.status === 0 ||
+          /exceed_egress_quota|restricted|spend cap/i.test(errMsg))
+      ) {
+        const isQuota = res.status === 402 || /exceed_egress_quota|restricted|spend cap/i.test(errMsg);
+        const reason = isQuota
+          ? 'Kuota Egress Supabase Cloud penuh (HTTP 402). Perlu project Supabase baru atau upgrade kuota.'
+          : `Server Cloud sedang sibuk/offline (HTTP ${res.status}).`;
+        this.lastError = reason;
+        this.reachabilityCache = {
+          ok: false,
+          expiresAt: Date.now() + (isQuota ? 120000 : 30000),
+          reason
+        };
         return false;
       }
+
+      this.reachabilityCache = { ok: true, expiresAt: Date.now() + 25000 };
       return true;
     } catch {
+      this.reachabilityCache = {
+        ok: false,
+        expiresAt: Date.now() + 20000,
+        reason: 'Koneksi ke Supabase Cloud terputus/timeout.'
+      };
       return false;
     }
   }
@@ -1116,15 +1155,22 @@ export class SyncService {
       const allLocal = await db.transactions.toArray();
       if (!allLocal || allLocal.length === 0) return { pushedCount: 0 };
 
-      // Hanya proses transaksi aktif yang TIDAK ada di daftar terhapus
-      const validLocal = allLocal.filter((t) => !deletedIds.has(String(t.id)));
+      // Hanya proses transaksi aktif milik toko ini yang TIDAK ada di daftar terhapus
+      const validLocal = allLocal.filter((t) => {
+        if (deletedIds.has(String(t.id))) return false;
+        if (storeId === 'store-01') return !t.store_id || t.store_id === 'store-01';
+        return t.store_id === storeId;
+      });
       if (validLocal.length === 0) return { pushedCount: 0 };
 
       // Cek ID transaksi yang sudah ada di Supabase Cloud untuk store ini
-      const { data: cloudIdsData } = await supabase
-        .from('transactions')
-        .select('id')
-        .eq('store_id', storeId);
+      let cloudIdsQuery = supabase.from('transactions').select('id');
+      if (storeId === 'store-01') {
+        cloudIdsQuery = cloudIdsQuery.or('store_id.eq.store-01,store_id.is.null');
+      } else {
+        cloudIdsQuery = cloudIdsQuery.eq('store_id', storeId);
+      }
+      const { data: cloudIdsData } = await cloudIdsQuery;
       const cloudIdSet = new Set((cloudIdsData || []).map((t: any) => String(t.id)));
 
       // Ambil transaksi yang belum ada di Cloud atau ditandai belum synced
@@ -2501,24 +2547,28 @@ export class SyncService {
         console.warn('[Sync] Gagal tarik tombstone pelanggan:', err);
       }
 
-      // 1.b Tarik seluruh Brankas PIN Karyawan (`emp_pin_%` di `app_configurations`) untuk seluruh karyawan sekaligus
+      const activeStoreId = this.getActiveStoreId();
+
+      // 1.b Tarik Brankas PIN Karyawan (`emp_pin_%`) HANYA jika toko aktif adalah Koperasi (hemat >95% kuota egress di Tumbuh Makmur AC & toko umum!)
       const pinVaultMap = new Map<string, any>();
-      try {
-        const { data: vaultRows } = await supabase
-          .from('app_configurations')
-          .select('key_name, metadata')
-          .like('key_name', 'emp_pin_%')
-          .limit(3000);
-        if (Array.isArray(vaultRows)) {
-          for (const vr of vaultRows) {
-            if (vr?.key_name && vr.metadata) {
-              pinVaultMap.set(String(vr.key_name), vr.metadata);
+      if (isCooperativeStore(activeStoreId)) {
+        try {
+          const { data: vaultRows } = await supabase
+            .from('app_configurations')
+            .select('key_name, metadata')
+            .like('key_name', 'emp_pin_%')
+            .limit(3000);
+          if (Array.isArray(vaultRows)) {
+            for (const vr of vaultRows) {
+              if (vr?.key_name && vr.metadata) {
+                pinVaultMap.set(String(vr.key_name), vr.metadata);
+              }
             }
           }
-        }
-      } catch {}
+        } catch {}
+      }
 
-      // 2. Tarik SELURUH pelanggan aktif dari DB terpusat Koperasi (lintas cabang agar penguncian cabang bisa mendeteksi kartu member cabang lain)
+      // 2. Tarik SELURUH pelanggan aktif dari DB terpusat Koperasi / Toko Aktif
       const localMap = new Map<string, Customer>();
       try {
         const existingLocal = await db.customers.toArray();
@@ -2530,7 +2580,6 @@ export class SyncService {
       let allCloudCustomers: Customer[] = [];
       let fromCust = 0;
       const stepCust = 1000;
-      const activeStoreId = this.getActiveStoreId();
 
       while (true) {
         let query = supabase
@@ -2943,7 +2992,9 @@ export class SyncService {
         .select('*')
         .order('created_at', { ascending: false })
         .limit(limit);
-      if (storeId !== 'store-01' && clusterIds.length > 1) {
+      if (storeId === 'store-01') {
+        trxQuery = trxQuery.or('store_id.eq.store-01,store_id.is.null');
+      } else if (clusterIds.length > 1) {
         trxQuery = trxQuery.in('store_id', clusterIds);
       } else {
         trxQuery = trxQuery.eq('store_id', storeId);
@@ -2961,7 +3012,7 @@ export class SyncService {
           .select('error_message')
           .eq('operation_type', 'DELETE_TRANSACTION')
           .order('synced_at', { ascending: false })
-          .limit(100);
+          .limit(60);
 
         if (remoteDeleted && remoteDeleted.length > 0) {
           for (const item of remoteDeleted) {
@@ -2979,15 +3030,23 @@ export class SyncService {
       const activeCloudTrx = cloudTrx.filter(t => !deletedIds.has(String(t.id)));
       if (activeCloudTrx.length === 0) return { count: 0, transactions: [] };
 
-      const trxIds = activeCloudTrx.map(t => t.id);
+      const trxIds = activeCloudTrx.map(t => String(t.id));
 
-      // Ambil detail items transaksi
-      const { data: cloudItems, error: itemsErr } = await supabase
-        .from('transaction_items')
-        .select('*')
-        .in('transaction_id', trxIds);
-
-      if (itemsErr) console.warn('[SyncService] Gagal ambil items transaksi:', itemsErr);
+      // Ambil detail items transaksi dalam batch 100 ID (mencegah error HTTP 414 URI Too Long saat tarik 500 nota laporan!)
+      const cloudItems: any[] = [];
+      const itemChunkSize = 100;
+      for (let i = 0; i < trxIds.length; i += itemChunkSize) {
+        const batchIds = trxIds.slice(i, i + itemChunkSize);
+        const { data: batchItems, error: itemsErr } = await supabase
+          .from('transaction_items')
+          .select('*')
+          .in('transaction_id', batchIds);
+        if (itemsErr) {
+          console.warn('[SyncService] Gagal ambil items transaksi batch:', itemsErr);
+        } else if (batchItems && batchItems.length > 0) {
+          cloudItems.push(...batchItems);
+        }
+      }
 
       const itemsMap = new Map<string, any[]>();
       if (cloudItems) {

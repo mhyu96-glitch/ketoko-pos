@@ -202,9 +202,10 @@ export const MemberModal: React.FC<MemberModalProps> = ({
         }
       }
 
-      // Sinkronisasi background dari Cloud jika online
+      // Sinkronisasi 2-arah dari Cloud jika online
       if (navigator.onLine) {
         try {
+          await syncService.pushCustomersToSupabase().catch(() => {});
           await syncService.pullCustomersFromSupabase();
           custs = await db.customers.toArray();
           setMembers(filterCustomersForStore(custs, activeStoreId));

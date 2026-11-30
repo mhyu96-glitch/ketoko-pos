@@ -155,6 +155,16 @@ export const FullReportsCenterModal: React.FC<FullReportsCenterModalProps> = ({
     });
   };
 
+  const filterProductsByActiveStore = (list: Product[], storeId: string) => {
+    return list.filter((p: any) => {
+      if (storeId === 'store-01') {
+        if (p.store_id && p.store_id !== 'store-01') return false;
+        return true;
+      }
+      return p.store_id === storeId;
+    });
+  };
+
   const loadReportData = async (syncCloud = false) => {
     try {
       // 1. Ambil data lokal seketika (instant 0ms)
@@ -163,7 +173,7 @@ export const FullReportsCenterModal: React.FC<FullReportsCenterModalProps> = ({
       const allCust = await db.customers.toArray();
       const activeStoreId = typeof window !== 'undefined' ? (localStorage.getItem('ketoko_active_store_id') || 'store-01') : 'store-01';
       setTransactions(filterByActiveStore(allTrx));
-      setProducts(allProducts);
+      setProducts(filterProductsByActiveStore(allProducts, activeStoreId));
       setCustomers(filterCustomersForStore(allCust, activeStoreId));
 
       // 2. Tarik update transaksi & pelanggan terbaru dari LAN Server jika aktif
@@ -181,11 +191,14 @@ export const FullReportsCenterModal: React.FC<FullReportsCenterModalProps> = ({
         }
       }
 
-      // 3. Tarik update transaksi terbaru dari Supabase Cloud di background
+      // 3. Sinkronisasi 2 arah (Push nota tertunda lalu Pull terbaru) dari Supabase Cloud di background
       if (syncCloud && navigator.onLine) {
         setIsRefreshing(true);
         try {
+          await syncService.pushLocalTransactionsToSupabase().catch(() => {});
+          await syncService.reconcileQueue().catch(() => {});
           await syncService.pullTransactionsFromSupabase(500);
+          await syncService.pushCustomersToSupabase().catch(() => {});
           await syncService.pullCustomersFromSupabase();
           const freshTrx = await db.transactions.toArray();
           const freshCust = await db.customers.toArray();
@@ -255,7 +268,15 @@ export const FullReportsCenterModal: React.FC<FullReportsCenterModalProps> = ({
       }
     };
 
+    const handleTrxUpdated = (e: any) => {
+      const trx = e.detail?.transaction;
+      if (trx && trx.id) {
+        setTransactions((prev) => prev.map((t) => (t.id === trx.id ? trx : t)));
+      }
+    };
+
     window.addEventListener('ketoko_transaction_created', handleTrxCreated);
+    window.addEventListener('ketoko_transaction_updated', handleTrxUpdated);
     window.addEventListener('ketoko_transaction_deleted', handleTrxDeleted);
     window.addEventListener('ketoko_transactions_refreshed', handleTrxRefreshed);
     window.addEventListener('ketoko_product_updated', handleProductUpdated);
@@ -263,6 +284,7 @@ export const FullReportsCenterModal: React.FC<FullReportsCenterModalProps> = ({
 
     return () => {
       window.removeEventListener('ketoko_transaction_created', handleTrxCreated);
+      window.removeEventListener('ketoko_transaction_updated', handleTrxUpdated);
       window.removeEventListener('ketoko_transaction_deleted', handleTrxDeleted);
       window.removeEventListener('ketoko_transactions_refreshed', handleTrxRefreshed);
       window.removeEventListener('ketoko_product_updated', handleProductUpdated);

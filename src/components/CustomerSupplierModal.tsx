@@ -156,14 +156,15 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
         }
       }
 
-      // Sinkronisasi background dari Cloud jika online
+      // Sinkronisasi 2-arah (Push lalu Pull) dengan Cloud jika online agar pelanggan baru dari kasir/admin langsung tersinkron
       if (navigator.onLine) {
         try {
+          await syncService.pushCustomersToSupabase().catch(() => {});
           await syncService.pullCustomersFromSupabase();
           const refreshedCust = await db.customers.toArray();
           setCustomers(filterCustomersForStore(refreshedCust, activeStoreId));
         } catch (e) {
-          console.warn('[CustomerSupplierModal] Supabase customer pull deferred:', e);
+          console.warn('[CustomerSupplierModal] Supabase customer sync deferred:', e);
         }
       }
     } catch (err) {

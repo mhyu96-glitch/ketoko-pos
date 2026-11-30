@@ -144,11 +144,14 @@ export const RecentTransactionsModal: React.FC<RecentTransactionsModalProps> = (
   const loadTransactions = async () => {
     setIsLoading(true);
     try {
+      const allLocalFirst = await db.transactions.reverse().sortBy('created_at');
+      setTransactions(filterByActiveStore(allLocalFirst));
       if (navigator.onLine) {
-        await syncService.pullTransactionsFromSupabase(100).catch(() => {});
+        await syncService.pushLocalTransactionsToSupabase().catch(() => {});
+        await syncService.pullTransactionsFromSupabase(250).catch(() => {});
+        const refreshed = await db.transactions.reverse().sortBy('created_at');
+        setTransactions(filterByActiveStore(refreshed));
       }
-      const allTrx = await db.transactions.reverse().sortBy('created_at');
-      setTransactions(filterByActiveStore(allTrx));
     } catch (err) {
       console.error('Failed to load transactions:', err);
     } finally {

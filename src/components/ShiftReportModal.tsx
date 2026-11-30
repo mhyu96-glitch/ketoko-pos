@@ -18,6 +18,8 @@ import { formatRupiah, printShiftReport } from '../services/escposService';
 import { exportReportToPDF } from '../services/pdfReportService';
 import { db } from '../db';
 import { resolveStoreFromCurrentHost } from '../services/storeRegistry';
+import { syncService } from '../services/syncService';
+import { lanService } from '../services/lanService';
 
 const getLocalDateKey = (d: Date = new Date()): string => {
   const y = d.getFullYear();
@@ -111,6 +113,23 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
       setShiftDateMode('date');
       setTargetDate(getLocalDateKey());
       db.transactions.toArray().then(setLocalTrx);
+      const activeStoreId = localStorage.getItem('ketoko_active_store_id') || resolveStoreFromCurrentHost().id || 'store-01';
+      if (lanService.isLanActive()) {
+        lanService.fetchCentralTransactions(200, undefined, activeStoreId)
+          .then(async (trxs) => {
+            if (trxs && trxs.length > 0) await db.transactions.bulkPut(trxs);
+            db.transactions.toArray().then(setLocalTrx);
+          })
+          .catch(() => {});
+      }
+      if (navigator.onLine) {
+        Promise.allSettled([
+          syncService.pushLocalTransactionsToSupabase(),
+          syncService.pullTransactionsFromSupabase(200)
+        ]).then(() => {
+          db.transactions.toArray().then(setLocalTrx).catch(() => {});
+        });
+      }
     }
   }, [isOpen]);
 

@@ -157,13 +157,22 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       }).catch(() => {});
     };
 
+    const handleTrxUpdated = (e: any) => {
+      const trx = e.detail?.transaction;
+      if (trx && trx.id && isTrxForThisStore(trx)) {
+        setLocalTransactions((prev) => prev.map((t) => (t.id === trx.id ? trx : t)));
+      }
+    };
+
     window.addEventListener('ketoko_transaction_deleted', handleTrxDeleted);
     window.addEventListener('ketoko_transaction_created', handleTrxCreated);
+    window.addEventListener('ketoko_transaction_updated', handleTrxUpdated);
     window.addEventListener('ketoko_transactions_refreshed', handleTrxRefreshed);
 
     return () => {
       window.removeEventListener('ketoko_transaction_deleted', handleTrxDeleted);
       window.removeEventListener('ketoko_transaction_created', handleTrxCreated);
+      window.removeEventListener('ketoko_transaction_updated', handleTrxUpdated);
       window.removeEventListener('ketoko_transactions_refreshed', handleTrxRefreshed);
     };
   }, [currentStoreInfo, isTrxForThisStore]);

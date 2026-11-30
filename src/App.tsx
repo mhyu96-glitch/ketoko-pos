@@ -818,33 +818,40 @@ export const App: React.FC = () => {
     }
   }, []);
 
+  const lastCloudTrxSyncRef = useRef<number>(0);
+
   // Load latest cashier transactions from LAN Server, Supabase, or local Dexie
-  const loadTransactions = useCallback(async (): Promise<Transaction[]> => {
+  const loadTransactions = useCallback(async (forceCloud = false): Promise<Transaction[]> => {
     try {
       const currentHostStore = resolveStoreFromCurrentHost();
       const activeStore = localStorage.getItem('ketoko_active_store_id') || currentHostStore.id;
 
       // Always try to fetch transactions from central LAN server if accessible
-      try {
-        const centralTrx = await lanService.fetchCentralTransactions(100, undefined, activeStore);
-        if (centralTrx && centralTrx.length > 0) {
-          await db.transactions.bulkPut(centralTrx);
+      if (lanService.isLanActive()) {
+        try {
+          const centralTrx = await lanService.fetchCentralTransactions(150, undefined, activeStore);
+          if (centralTrx && centralTrx.length > 0) {
+            await db.transactions.bulkPut(centralTrx);
+          }
+          await lanService.fetchCustomersFromLan(activeStore).catch(() => {});
+          employeeAllowanceService.checkAndAutoResetMonthlyAllowance().catch(() => {});
+        } catch {
+          // LAN offline or unreachable, fallback to local IndexedDB
         }
-        await lanService.fetchCustomersFromLan().catch(() => {});
-        employeeAllowanceService.checkAndAutoResetMonthlyAllowance().catch(() => {});
-      } catch (err) {
-        // LAN offline or unreachable, fallback to local IndexedDB
       }
 
-      if (navigator.onLine && activeStore === 'store-01') {
+      // Throttle background Cloud pull minimal 45 detik agar kuota Egress Supabase tidak jebol (kecuali manual refresh / forceCloud)
+      const nowMs = Date.now();
+      if (navigator.onLine && (forceCloud || nowMs - lastCloudTrxSyncRef.current >= 45000)) {
+        lastCloudTrxSyncRef.current = nowMs;
         await Promise.allSettled([
           syncService.pushLocalTransactionsToSupabase(),
-          syncService.pullTransactionsFromSupabase(100),
+          syncService.pullTransactionsFromSupabase(200),
           syncService.pullCustomersFromSupabase().catch(() => {})
         ]);
       }
 
-      const allTrx = await db.transactions.orderBy('created_at').reverse().limit(100).toArray();
+      const allTrx = await db.transactions.orderBy('created_at').reverse().limit(300).toArray();
       const filteredTrx = filterTrxForActiveStore(allTrx, activeStore);
       setTransactions(filteredTrx);
       return filteredTrx;
@@ -1300,13 +1307,13 @@ export const App: React.FC = () => {
     };
   }, [loadLocalProducts, loadTransactions, sortProductsForDisplay]);
 
-  // Auto-refresh transactions whenever admin navigates to dashboard (with 5s polling interval)
+  // Auto-refresh transactions whenever admin navigates to dashboard (45s interval to protect Supabase egress quota; Realtime handles instant <100ms updates)
   useEffect(() => {
     if (currentView === 'dashboard') {
-      loadTransactions();
+      loadTransactions(true);
       const interval = setInterval(() => {
-        loadTransactions();
-      }, 5000);
+        loadTransactions(false);
+      }, 45000);
       return () => clearInterval(interval);
     }
   }, [currentView, loadTransactions]);
@@ -1322,32 +1329,32 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('storage', handleStorageChange);
   }, [loadTransactions]);
 
-  // Manual & Auto-sync trigger: synchronizes transactions, restocks, debts/receivables
+  // Manual & Auto-sync trigger: synchronizes transactions, customers, restocks, debts/receivables
   const handleManualSync = useCallback(async () => {
-    const isCleanStore = localStorage.getItem('ketoko_is_clean_store') === 'true';
-    const activeStore = localStorage.getItem('ketoko_active_store_id') || 'store-01';
-    if (!isOnline || isSyncingRef.current || isCleanStore || activeStore !== 'store-01') return;
+    if (!isOnline || isSyncingRef.current) return;
     isSyncingRef.current = true;
     setIsSyncing(true);
     try {
+      syncService.invalidateReachabilityCache();
       // Timeout maksimal 12 detik agar UI tidak pernah macet/berputar lama jika cloud bermasalah
       const result: any = await Promise.race([
         syncService.syncAllData(),
         new Promise((_, reject) => setTimeout(() => reject(new Error('Koneksi Cloud Timeout (12 detik)')), 12000))
       ]);
 
-      const updatedTrx = await loadTransactions();
+      const updatedTrx = await loadTransactions(false);
       await loadLocalProducts();
       const count = await syncService.getPendingCount();
       setPendingSyncCount(count);
 
       if (result && !result.success) {
-        setSyncToastMessage(`ℹ️ ${result.message || 'Mode lokal toko aktif'}`);
+        const quotaMsg = syncService.getLastCloudIssue();
+        setSyncToastMessage(`⚠️ ${quotaMsg || result.message || 'Mode lokal toko aktif'}`);
       } else {
         const trxCount = updatedTrx ? updatedTrx.length : 0;
         setSyncToastMessage(`✅ Sinkron Selesai! (${trxCount} Transaksi aktif)`);
       }
-      setTimeout(() => setSyncToastMessage(null), 4000);
+      setTimeout(() => setSyncToastMessage(null), 5000);
     } catch (e: any) {
       console.warn('Manual sync deferred:', e);
       setSyncToastMessage(`⚠️ Sinkronisasi Cloud: ${e?.message || 'Gagal terhubung'}`);
