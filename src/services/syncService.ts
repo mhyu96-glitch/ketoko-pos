@@ -219,6 +219,12 @@ export class SyncService {
   private realtimeCallbacks: CloudRealtimeCallbacks = {};
   private recentCustomerRefreshAt = new Map<string, number>();
   private reachabilityCache: { ok: boolean; expiresAt: number; reason?: string } | null = null;
+  // Hemat egress: full pull pelanggan/produk hanya bila sudah lama tidak ditarik.
+  // Perubahan antar mesin sudah dikirim instan lewat Realtime broadcast
+  // (customer_updated / product_updated / catalog_refreshed), jadi full pull
+  // tiap 45 detik hanya memboroskan kuota tanpa menambah data baru.
+  private lastCustomerPullAt = 0;
+  private lastProductPullAt = 0;
 
   public getLastCloudIssue(): string | null {
     return this.reachabilityCache && !this.reachabilityCache.ok ? (this.reachabilityCache.reason || this.lastError) : null;
@@ -226,6 +232,8 @@ export class SyncService {
 
   public invalidateReachabilityCache() {
     this.reachabilityCache = null;
+    // Manual sync boleh mencoba lagi: hapus juga blokir kuota yang tersimpan.
+    try { localStorage.removeItem('ketoko_supabase_quota_blocked_until'); } catch {}
   }
 
   public wasCustomerRecentlyRefreshed(idOrCode?: string | null, maxAgeMs = 20000): boolean {
@@ -688,6 +696,17 @@ export class SyncService {
     const supabase = getSupabaseClient();
     if (!supabase) return false;
 
+    // Blokir kuota yang tersimpan (tetap berlaku walau halaman di-refresh),
+    // supaya aplikasi tidak terus-menerus menghantam Supabase yang sedang 402.
+    try {
+      const blockedUntil = Number(localStorage.getItem('ketoko_supabase_quota_blocked_until') || 0);
+      if (blockedUntil && Date.now() < blockedUntil) {
+        this.lastError = 'Kuota Egress Supabase Cloud penuh (HTTP 402). Perlu project Supabase baru atau upgrade kuota.';
+        this.reachabilityCache = { ok: false, expiresAt: blockedUntil, reason: this.lastError };
+        return false;
+      }
+    } catch {}
+
     if (this.reachabilityCache && Date.now() < this.reachabilityCache.expiresAt) {
       return this.reachabilityCache.ok;
     }
@@ -716,9 +735,16 @@ export class SyncService {
           ? 'Kuota Egress Supabase Cloud penuh (HTTP 402). Perlu project Supabase baru atau upgrade kuota.'
           : `Server Cloud sedang sibuk/offline (HTTP ${res.status}).`;
         this.lastError = reason;
+        // Kuota 402 bukan gangguan sesaat: blokir 30 menit (dulu cuma 2 menit),
+        // supaya sync tidak terus menghantam Supabase dan memperparah egress.
+        // Manual sync (tombol Sinkron) tetap bisa mencoba lagi.
+        const quotaBlockMs = isQuota ? 1800000 : 30000;
+        if (isQuota) {
+          try { localStorage.setItem('ketoko_supabase_quota_blocked_until', String(Date.now() + quotaBlockMs)); } catch {}
+        }
         this.reachabilityCache = {
           ok: false,
-          expiresAt: Date.now() + (isQuota ? 120000 : 30000),
+          expiresAt: Date.now() + quotaBlockMs,
           reason
         };
         return false;
@@ -738,7 +764,11 @@ export class SyncService {
 
   async initCatalog(force = false): Promise<number> {
     const existingCount = await db.products.count();
-    const EXPECTED_COUNT = 24531;
+    // Katalog Tumbuh Makmur AC yang benar = 1.503 item di /data/products.json
+    // (sparepart AC). Angka lama 24.531 adalah katalog grosir/sembako
+    // (src/data/importedProducts.json: Kebutuhan Umum, Makanan & Sembako, dll)
+    // yang tidak sengaja ikut terhitung sebagai katalog AC.
+    const EXPECTED_COUNT = 1503;
     
     if (!force && existingCount >= EXPECTED_COUNT) {
       return existingCount;
@@ -2516,13 +2546,20 @@ export class SyncService {
   /**
    * Mengambil seluruh data pelanggan dari Supabase Cloud dan menyimpannya ke IndexedDB lokal
    */
-  async pullCustomersFromSupabase(): Promise<{ count: number; error?: string }> {
+  async pullCustomersFromSupabase(force = false): Promise<{ count: number; error?: string }> {
     const supabase = getSupabaseClient();
     if (!supabase) {
       return { count: 0, error: 'Supabase belum dikonfigurasi.' };
     }
     if (!(await this.isSupabaseReachable())) {
       return { count: 0, error: 'Cloud offline' };
+    }
+
+    // Hemat egress: lewati full pull pelanggan bila baru saja ditarik (<10 menit).
+    // Pelanggan baru dari mesin lain tetap masuk instan lewat Realtime broadcast.
+    // Parameter force dipakai oleh sync manual agar pengguna tetap bisa memaksa tarik.
+    if (!force && this.lastCustomerPullAt && Date.now() - this.lastCustomerPullAt < 600000) {
+      return { count: 0 };
     }
 
     try {
@@ -2650,6 +2687,7 @@ export class SyncService {
         } catch {}
       }
 
+      this.lastCustomerPullAt = Date.now();
       return { count: allCloudCustomers.length };
     } catch (err: any) {
       console.warn('[Sync] Gagal menarik pelanggan dari Supabase:', err);
@@ -2726,13 +2764,20 @@ export class SyncService {
     }
   }
 
-  async pullFromSupabase(): Promise<{ count: number; error?: string; products?: Product[] }> {
+  async pullFromSupabase(force = false): Promise<{ count: number; error?: string; products?: Product[] }> {
     const supabase = getSupabaseClient();
     if (!supabase) {
       return { count: 0, error: 'Supabase belum dikonfigurasi.' };
     }
     if (!(await this.isSupabaseReachable())) {
       return { count: 0, error: 'Cloud offline' };
+    }
+
+    // Hemat egress: katalog produk (24.531 item di Tumbuh Makmur) jangan ditarik
+    // ulang tiap sync 5 menit. Perubahan produk masuk instan lewat Realtime
+    // broadcast (product_updated / catalog_refreshed). Full pull cukup 15 menit sekali.
+    if (!force && this.lastProductPullAt && Date.now() - this.lastProductPullAt < 900000) {
+      return { count: 0, products: [] };
     }
 
     try {
@@ -2798,8 +2843,17 @@ export class SyncService {
 
       if (allCloudProducts.length > 0) {
         // Filter agar produk yang sudah dihapus TIDAK PERNAH dimasukkan kembali
+        // + untuk store-01 (Tumbuh Makmur AC): buang produk grosir/sembako yang
+        // tidak sengaja terunggah ke cloud (24.531 item importedProducts.json).
+        // Katalog AC yang benar hanya berkategori 'Umum' (1.503 item).
+        const GROSIR_CATEGORIES = new Set([
+          'kebutuhan umum', 'perawatan & rumah tangga', 'makanan & sembako',
+          'minuman', 'alat tulis & kantor', 'rokok & tembakau',
+          'obat & kesehatan', 'peralatan & rumah'
+        ]);
         const activeProducts = allCloudProducts.filter(
-          (p) => !deletedProductIds.has(String(p.id).trim())
+          (p) => !deletedProductIds.has(String(p.id).trim()) &&
+            !(storeId === 'store-01' && GROSIR_CATEGORIES.has(String(p.category || '').toLowerCase().trim()))
         );
 
         if (activeProducts.length > 0) {
@@ -2842,6 +2896,7 @@ export class SyncService {
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('ketoko_catalog_synced', { detail: { count: activeProducts.length } }));
         }
+        this.lastProductPullAt = Date.now();
         return { count: activeProducts.length, products: activeProducts };
       }
 
@@ -3328,7 +3383,7 @@ export class SyncService {
   /**
    * Sinkronkan seluruh data (Master Barang, Transaksi Kasir, Pembelian, Hutang Piutang)
    */
-  async syncAllData(): Promise<{ success: boolean; message: string }> {
+  async syncAllData(force = false): Promise<{ success: boolean; message: string }> {
     try {
       this.isSyncing = true;
       this.notifyStatusChange();
@@ -3347,9 +3402,9 @@ export class SyncService {
       await this.pushLocalTransactionsToSupabase().catch((err) => console.warn('[Sync] pushLocal failed:', err));
       await this.reconcileQueue().catch((err) => console.warn('[Sync] reconcileQueue failed:', err));
       await this.pullTransactionsFromSupabase().catch((err) => console.warn('[Sync] pullTransactions failed:', err));
-      await this.pullFromSupabase().catch((err) => console.warn('[Sync] pullProducts failed:', err));
+      await this.pullFromSupabase(force).catch((err) => console.warn('[Sync] pullProducts failed:', err));
       await this.pullPurchasesFromSupabase().catch((err) => console.warn('[Sync] pullPurchases failed:', err));
-      await this.pullCustomersFromSupabase().catch((err) => console.warn('[Sync] pullCustomers failed:', err));
+      await this.pullCustomersFromSupabase(force).catch((err) => console.warn('[Sync] pullCustomers failed:', err));
       await this.pushCustomersToSupabase().catch((err) => console.warn('[Sync] pushCustomers failed:', err));
       await this.syncDebtsAndReceivables().catch((err) => console.warn('[Sync] syncDebts failed:', err));
 

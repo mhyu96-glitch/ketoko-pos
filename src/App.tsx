@@ -840,9 +840,10 @@ export const App: React.FC = () => {
         }
       }
 
-      // Throttle background Cloud pull minimal 45 detik agar kuota Egress Supabase tidak jebol (kecuali manual refresh / forceCloud)
+      // Throttle background Cloud pull minimal 120 detik agar kuota Egress Supabase tidak jebol (kecuali manual refresh / forceCloud).
+      // Perubahan antar mesin tetap masuk instan lewat Realtime broadcast, jadi pull berkala hanya untuk jaga-jaga.
       const nowMs = Date.now();
-      if (navigator.onLine && (forceCloud || nowMs - lastCloudTrxSyncRef.current >= 45000)) {
+      if (navigator.onLine && (forceCloud || nowMs - lastCloudTrxSyncRef.current >= 120000)) {
         lastCloudTrxSyncRef.current = nowMs;
         await Promise.allSettled([
           syncService.pushLocalTransactionsToSupabase(),
@@ -905,6 +906,24 @@ export const App: React.FC = () => {
     } else {
       loadLocalProducts();
       loadTransactions();
+    }
+
+    // Pembersihan sekali jalan: hapus produk grosir/sembako yang tidak sengaja
+    // masuk ke IndexedDB Tumbuh Makmur AC (24.531 item importedProducts.json).
+    // Hanya store-01, hanya kategori grosir — Koperasi dan toko lain tidak disentuh.
+    if (!localStorage.getItem('ketoko_clean_ac_store_grosir_v5')) {
+      const GROSIR_CATEGORIES = new Set([
+        'kebutuhan umum', 'perawatan & rumah tangga', 'makanan & sembako',
+        'minuman', 'alat tulis & kantor', 'rokok & tembakau',
+        'obat & kesehatan', 'peralatan & rumah'
+      ]);
+      db.products.filter((p: any) => {
+        if (p.store_id && p.store_id !== 'store-01') return false;
+        return GROSIR_CATEGORIES.has(String(p.category || '').toLowerCase().trim());
+      }).delete().then(() => {
+        localStorage.setItem('ketoko_clean_ac_store_grosir_v5', 'true');
+        loadLocalProducts();
+      }).catch(() => {});
     }
 
     const handleOpenShift = () => setIsShiftReportOpen(true);
@@ -1307,13 +1326,13 @@ export const App: React.FC = () => {
     };
   }, [loadLocalProducts, loadTransactions, sortProductsForDisplay]);
 
-  // Auto-refresh transactions whenever admin navigates to dashboard (45s interval to protect Supabase egress quota; Realtime handles instant <100ms updates)
+  // Auto-refresh transactions whenever admin navigates to dashboard (120s interval to protect Supabase egress quota; Realtime handles instant <100ms updates)
   useEffect(() => {
     if (currentView === 'dashboard') {
       loadTransactions(true);
       const interval = setInterval(() => {
         loadTransactions(false);
-      }, 45000);
+      }, 120000);
       return () => clearInterval(interval);
     }
   }, [currentView, loadTransactions]);
@@ -1338,7 +1357,7 @@ export const App: React.FC = () => {
       syncService.invalidateReachabilityCache();
       // Timeout maksimal 12 detik agar UI tidak pernah macet/berputar lama jika cloud bermasalah
       const result: any = await Promise.race([
-        syncService.syncAllData(),
+        syncService.syncAllData(true),
         new Promise((_, reject) => setTimeout(() => reject(new Error('Koneksi Cloud Timeout (12 detik)')), 12000))
       ]);
 
@@ -1380,12 +1399,13 @@ export const App: React.FC = () => {
       } catch {}
     }, 60000);
 
-    // 2. Sinkronisasi penuh berkala setiap 5 menit (mencegah penipisan Disk IO Supabase)
+    // 2. Sinkronisasi penuh berkala setiap 15 menit (dulu 5 menit — full pull
+    //    pelanggan + 24.531 produk tiap 5 menit adalah penyebab utama egress jebol)
     const fullSyncInterval = setInterval(() => {
       if (document.visibilityState === 'visible' && navigator.onLine) {
         handleManualSync();
       }
-    }, 300000);
+    }, 900000);
 
     let lastFocusSync = Date.now();
     const handleVisibilityOrFocus = () => {
