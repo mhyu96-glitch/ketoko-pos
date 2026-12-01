@@ -20,6 +20,13 @@ export interface SupabaseCluster {
 export const DEFAULT_SUPABASE_URL = 'https://quhjgsoqjcumckoshjtv.supabase.co';
 export const DEFAULT_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF1aGpnc29xamN1bWNrb3NoanR2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAyMDE0MTQsImV4cCI6MjEwNTc3NzQxNH0.fh79f6QFSdBA3QD8f7vFZ7P1z29ilPeFq_htxy_OKgM';
 
+// Cluster bawaan Toko Tumbuh Makmur AC - project Supabase baru ("ketokopos backup").
+// Dipakai otomatis untuk store-01 supaya mesin admin/kasir tidak perlu mendaftarkan
+// cluster manual di Superadmin. Koperasi dan toko lain tetap memakai cluster default.
+// (Kunci anon memang tertulis di kode, sama seperti kunci project lama di atas.)
+export const TUMBUHMAKMUR_SUPABASE_URL = 'https://ohkcuvgdpaectknfuoew.supabase.co';
+export const TUMBUHMAKMUR_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9oa2N1dmdkcGFlY3RrbmZ1b2V3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNzczODYsImV4cCI6MjExMTY1MzM4Nn0.S_Qe9SHrh9Eb5Ba_Fh_W525IW2X33LQUc80UpohZ5jM';
+
 const clientCache = new Map<string, SupabaseClient>();
 
 /**
@@ -44,11 +51,28 @@ export function getDefaultCluster(): SupabaseCluster {
 }
 
 /**
+ * Mengambil definisi cluster bawaan Tumbuh Makmur AC (project Supabase baru).
+ * Cluster ini sudah terdaftar di kode, bukan di localStorage, supaya toko
+ * langsung nyambung ke project baru begitu aplikasi di-update.
+ */
+export function getTumbuhMakmurCluster(): SupabaseCluster {
+  return {
+    id: 'cluster-tumbuhmakmur',
+    name: 'Cluster Tumbuh Makmur AC (Project Baru)',
+    url: TUMBUHMAKMUR_SUPABASE_URL,
+    anonKey: TUMBUHMAKMUR_SUPABASE_KEY,
+    isDefault: false,
+    maxStores: 5,
+    notes: 'Project Supabase baru khusus Tumbuh Makmur AC (pengganti project lama yang terkunci kuota 402)'
+  };
+}
+
+/**
  * Mengambil daftar seluruh cluster Supabase yang terdaftar
  */
 export function getSupabaseClusters(): SupabaseCluster[] {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return [getDefaultCluster()];
+    return [getDefaultCluster(), getTumbuhMakmurCluster()];
   }
   try {
     const raw = localStorage.getItem('ketoko_supabase_clusters');
@@ -59,7 +83,7 @@ export function getSupabaseClusters(): SupabaseCluster[] {
       }
     }
   } catch {}
-  const defaultList = [getDefaultCluster()];
+  const defaultList = [getDefaultCluster(), getTumbuhMakmurCluster()];
   localStorage.setItem('ketoko_supabase_clusters', JSON.stringify(defaultList));
   return defaultList;
 }
@@ -138,6 +162,25 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
           }
         }
       } catch {}
+    }
+    // 2b. Toko Tumbuh Makmur (store-01) memakai cluster bawaan project baru,
+    // kecuali sudah ada kredensial eksplisit di langkah 1-2 di atas. Terdeteksi
+    // lewat id toko aktif atau lewat subdomain tumbuhmakmur.ketokopos.online.
+    const activeId = targetId || localStorage.getItem('ketoko_active_store_id');
+    const host = window.location.hostname.toLowerCase();
+    const isTumbuhMakmur =
+      activeId === 'store-01' ||
+      host === 'tumbuhmakmur.ketokopos.online' ||
+      host.endsWith('.tumbuhmakmur.ketokopos.online');
+    if (isTumbuhMakmur) {
+      const tm = getTumbuhMakmurCluster();
+      return {
+        url: tm.url,
+        anonKey: tm.anonKey,
+        clusterId: tm.id,
+        clusterName: tm.name,
+        isConfigured: true
+      };
     }
   }
 
