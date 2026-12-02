@@ -202,22 +202,33 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
     if (isTumbuhMakmur) {
       // Cadangan cloud: kalau localStorage 'ketoko_use_cloud_backup' = '1',
       // pakai project Supabase baru (mis. home lab sedang mati lama).
-      if (localStorage.getItem('ketoko_use_cloud_backup') === '1') {
-        const tm = getTumbuhMakmurCluster();
+      const useCloudBackup = localStorage.getItem('ketoko_use_cloud_backup') === '1';
+      // Home lab (HTTP) hanya dipakai kalau aplikasinya disajikan dari home lab
+      // atau jaringan lokal. Dari situs Cloudflare (HTTPS), API home lab diblokir
+      // browser (mixed content), jadi tetap pakai cloud di sana.
+      const isLocalHost =
+        host === '100.76.165.88' ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.startsWith('192.168.') ||
+        host.startsWith('10.') ||
+        host.startsWith('172.');
+      if (!useCloudBackup && isLocalHost) {
+        const hl = getTumbuhMakmurHomeLabCluster();
         return {
-          url: tm.url,
-          anonKey: tm.anonKey,
-          clusterId: tm.id,
-          clusterName: tm.name,
+          url: hl.url,
+          anonKey: hl.anonKey,
+          clusterId: hl.id,
+          clusterName: hl.name,
           isConfigured: true
         };
       }
-      const hl = getTumbuhMakmurHomeLabCluster();
+      const tm = getTumbuhMakmurCluster();
       return {
-        url: hl.url,
-        anonKey: hl.anonKey,
-        clusterId: hl.id,
-        clusterName: hl.name,
+        url: tm.url,
+        anonKey: tm.anonKey,
+        clusterId: tm.id,
+        clusterName: tm.name,
         isConfigured: true
       };
     }
