@@ -1029,7 +1029,13 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      if (filteredCustomers.length > 0) {
+                      // Jangan pilih member kalau kolom pencarian kosong: tanpa
+                      // query, filteredCustomers berisi 8 pelanggan pertama dan
+                      // Enter akan menempelkan pelanggan pertama (wahyu/PLG-001)
+                      // tanpa sengaja (mis. Enter dari scanner barcode saat
+                      // kolom ini sedang fokus, atau Enter tidak sengaja).
+                      const q = memberSearchQuery.trim();
+                      if (q && filteredCustomers.length > 0) {
                         const first = filteredCustomers[0];
                         setMemberId(first.id, first.name);
                         setIsSearching(false);
