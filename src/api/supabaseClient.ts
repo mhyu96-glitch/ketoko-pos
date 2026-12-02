@@ -27,6 +27,15 @@ export const DEFAULT_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3
 export const TUMBUHMAKMUR_SUPABASE_URL = 'https://ohkcuvgdpaectknfuoew.supabase.co';
 export const TUMBUHMAKMUR_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9oa2N1dmdkcGFlY3RrbmZ1b2V3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYwNzczODYsImV4cCI6MjExMTY1MzM4Nn0.S_Qe9SHrh9Eb5Ba_Fh_W525IW2X33LQUc80UpohZ5jM';
 
+// Cluster home lab Toko Tumbuh Makmur AC - Postgres + PostgREST di server rumah
+// (http://100.76.165.88:3006, hanya bisa dijangkau lewat Tailscale). Dipakai
+// otomatis untuk store-01 sebagai database utama; project Supabase baru di
+// atas tetap jadi cadangan (aktifkan dengan localStorage
+// 'ketoko_use_cloud_backup' = '1'). (Kunci anon JWT memang tertulis di kode,
+// sama seperti kunci cloud di atas.)
+export const TUMBUHMAKMUR_HOMELAB_URL = 'http://100.76.165.88:3006';
+export const TUMBUHMAKMUR_HOMELAB_KEY = 'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ';
+
 const clientCache = new Map<string, SupabaseClient>();
 
 /**
@@ -68,11 +77,27 @@ export function getTumbuhMakmurCluster(): SupabaseCluster {
 }
 
 /**
+ * Mengambil definisi cluster home lab Tumbuh Makmur AC (Postgres + PostgREST
+ * di server rumah). Dipakai otomatis untuk store-01 sebagai database utama.
+ */
+export function getTumbuhMakmurHomeLabCluster(): SupabaseCluster {
+  return {
+    id: 'cluster-tumbuhmakmur-homelab',
+    name: 'Home Lab Tumbuh Makmur AC (Utama)',
+    url: TUMBUHMAKMUR_HOMELAB_URL,
+    anonKey: TUMBUHMAKMUR_HOMELAB_KEY,
+    isDefault: false,
+    maxStores: 5,
+    notes: 'Database utama di server rumah (Postgres + PostgREST via Tailscale); cloud Supabase jadi cadangan'
+  };
+}
+
+/**
  * Mengambil daftar seluruh cluster Supabase yang terdaftar
  */
 export function getSupabaseClusters(): SupabaseCluster[] {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return [getDefaultCluster(), getTumbuhMakmurCluster()];
+    return [getDefaultCluster(), getTumbuhMakmurCluster(), getTumbuhMakmurHomeLabCluster()];
   }
   try {
     const raw = localStorage.getItem('ketoko_supabase_clusters');
@@ -83,7 +108,7 @@ export function getSupabaseClusters(): SupabaseCluster[] {
       }
     }
   } catch {}
-  const defaultList = [getDefaultCluster(), getTumbuhMakmurCluster()];
+  const defaultList = [getDefaultCluster(), getTumbuhMakmurCluster(), getTumbuhMakmurHomeLabCluster()];
   localStorage.setItem('ketoko_supabase_clusters', JSON.stringify(defaultList));
   return defaultList;
 }
@@ -163,9 +188,11 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
         }
       } catch {}
     }
-    // 2b. Toko Tumbuh Makmur (store-01) memakai cluster bawaan project baru,
-    // kecuali sudah ada kredensial eksplisit di langkah 1-2 di atas. Terdeteksi
-    // lewat id toko aktif atau lewat subdomain tumbuhmakmur.ketokopos.online.
+    // 2b. Toko Tumbuh Makmur (store-01) memakai cluster home lab sebagai
+    // database utama, kecuali sudah ada kredensial eksplisit di langkah 1-2
+    // di atas. Terdeteksi lewat id toko aktif atau lewat subdomain
+    // tumbuhmakmur.ketokopos.online. Project Supabase baru tetap jadi cadangan
+    // (localStorage 'ketoko_use_cloud_backup' = '1').
     const activeId = targetId || localStorage.getItem('ketoko_active_store_id');
     const host = window.location.hostname.toLowerCase();
     const isTumbuhMakmur =
@@ -173,12 +200,24 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
       host === 'tumbuhmakmur.ketokopos.online' ||
       host.endsWith('.tumbuhmakmur.ketokopos.online');
     if (isTumbuhMakmur) {
-      const tm = getTumbuhMakmurCluster();
+      // Cadangan cloud: kalau localStorage 'ketoko_use_cloud_backup' = '1',
+      // pakai project Supabase baru (mis. home lab sedang mati lama).
+      if (localStorage.getItem('ketoko_use_cloud_backup') === '1') {
+        const tm = getTumbuhMakmurCluster();
+        return {
+          url: tm.url,
+          anonKey: tm.anonKey,
+          clusterId: tm.id,
+          clusterName: tm.name,
+          isConfigured: true
+        };
+      }
+      const hl = getTumbuhMakmurHomeLabCluster();
       return {
-        url: tm.url,
-        anonKey: tm.anonKey,
-        clusterId: tm.id,
-        clusterName: tm.name,
+        url: hl.url,
+        anonKey: hl.anonKey,
+        clusterId: hl.id,
+        clusterName: hl.name,
         isConfigured: true
       };
     }
