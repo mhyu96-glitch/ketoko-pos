@@ -81,10 +81,25 @@ export function getTumbuhMakmurCluster(): SupabaseCluster {
  * di server rumah). Dipakai otomatis untuk store-01 sebagai database utama.
  */
 export function getTumbuhMakmurHomeLabCluster(): SupabaseCluster {
+  // Kalau aplikasi disajikan lewat HTTPS dari nama Tailscale (port 9443),
+  // API memakai origin yang sama supaya tidak ada mixed content dan PWA
+  // bisa diinstal. Kalau disajikan lewat HTTP (IP :8080), tetap pakai
+  // API HTTP yang sudah terbukti jalan — jadi alamat HTTP tidak bergantung
+  // pada DNS nama Tailscale dan tidak ikut rusak kalau HTTPS bermasalah.
+  let url = TUMBUHMAKMUR_HOMELAB_URL;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (
+      window.location.protocol === 'https:' &&
+      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net'))
+    ) {
+      url = `${window.location.protocol}//${window.location.host}`;
+    }
+  }
   return {
     id: 'cluster-tumbuhmakmur-homelab',
     name: 'Home Lab Tumbuh Makmur AC (Utama)',
-    url: TUMBUHMAKMUR_HOMELAB_URL,
+    url,
     anonKey: TUMBUHMAKMUR_HOMELAB_KEY,
     isDefault: false,
     maxStores: 5,
