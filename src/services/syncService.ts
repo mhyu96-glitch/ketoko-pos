@@ -47,7 +47,13 @@ function deterministicUuid(seed: string): string {
   h4 = Math.imul(h4 ^ (h4 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
   const b = hex(h1) + hex(h2) + hex(h3) + hex(h4);
-  return `${b.slice(0, 8)}-${b.slice(8, 12)}-5${b.slice(13, 16)}-${'89ab'[h2 % 4]}${b.slice(17, 20)}-${b.slice(20, 32)}`;
+  // (h2 >>> 0) % 4, bukan h2 % 4: di JS, sisa bagi bilangan negatif ikut
+  // negatif (mis. -5 % 4 = -1), sehingga '89ab'[-1] = undefined dan id-nya
+  // bukan UUID valid -> upsert items gagal total. Dengan >>> 0 hasilnya
+  // selalu 0..3. Aman: id yang tadinya valid tidak berubah, karena untuk
+  // h2 >= 0 atau h2 % 4 == 0 hasilnya sama; yang berubah hanya seed yang
+  // sebelumnya menghasilkan id tidak valid (tidak mungkin ada di DB).
+  return `${b.slice(0, 8)}-${b.slice(8, 12)}-5${b.slice(13, 16)}-${'89ab'[(h2 >>> 0) % 4]}${b.slice(17, 20)}-${b.slice(20, 32)}`;
 }
 
 function hydrateCloudCustomer(c: Customer, fallbackStoreId: string, existing?: Customer): Customer {
