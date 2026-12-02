@@ -26,6 +26,14 @@ export function useCart(activeStoreId?: string) {
     memberIdRef.current = memberId;
   }, [memberId]);
 
+  // Pelacak definitif: catat SETIAP kali member/customerName terisi,
+  // dari jalur mana pun (termasuk yang tidak lewat setMemberId).
+  useEffect(() => {
+    if (memberId || customerName) {
+      console.warn('[MEMBER-STATE] memberId=', JSON.stringify(memberId), 'customerName=', JSON.stringify(customerName));
+    }
+  }, [memberId, customerName]);
+
   useEffect(() => {
     customerNameRef.current = customerName;
   }, [customerName]);
@@ -279,6 +287,7 @@ export function useCart(activeStoreId?: string) {
       if (!cust) return;
       const cleanMember = (memberIdRef.current || '').trim().toLowerCase();
       const cleanCustName = (customerNameRef.current || '').trim().toLowerCase();
+      console.warn('[MEMBER-SYNC] custUpdated:', cust?.id, cust?.name, '| memberRef=', JSON.stringify(memberIdRef.current), 'custNameRef=', JSON.stringify(customerNameRef.current));
       if (!cleanMember && !cleanCustName) return;
 
       const matches =
@@ -300,6 +309,7 @@ export function useCart(activeStoreId?: string) {
           return;
         }
         setMemberBlockedInfo(null);
+        console.warn('[MEMBER-SYNC] SET customerName=', cust.name, 'dari custUpdated');
         customerNameRef.current = cust.name;
         setCustomerName(cust.name);
       }
