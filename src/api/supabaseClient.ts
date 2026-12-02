@@ -33,7 +33,7 @@ export const TUMBUHMAKMUR_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e
 // atas tetap jadi cadangan (aktifkan dengan localStorage
 // 'ketoko_use_cloud_backup' = '1'). (Kunci anon JWT memang tertulis di kode,
 // sama seperti kunci cloud di atas.)
-export const TUMBUHMAKMUR_HOMELAB_URL = 'https://home-lab-server.tailcb5321.ts.net';
+export const TUMBUHMAKMUR_HOMELAB_URL = 'http://100.76.165.88:3006';
 export const TUMBUHMAKMUR_HOMELAB_KEY = 'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ';
 
 const clientCache = new Map<string, SupabaseClient>();
