@@ -705,6 +705,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
         onAddToCart(prod, item.qty);
       }
     });
+    console.warn('[MEMBER-SET] held-restore:', hold.memberId, hold.customerName);
     setMemberId(hold.memberId || '', hold.customerName);
 
     const updated = heldCarts.filter((h) => h.id !== hold.id);
@@ -1037,6 +1038,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                       const q = memberSearchQuery.trim();
                       if (q && filteredCustomers.length > 0) {
                         const first = filteredCustomers[0];
+                        console.warn('[MEMBER-SET] enter-dropdown:', first.id, first.name);
                         setMemberId(first.id, first.name);
                         setIsSearching(false);
                         setMemberSearchQuery('');
@@ -1063,6 +1065,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                         // kosong menempelkan pelanggan pertama). Kasir pilih
                         // member lewat dropdown kalau ragu.
                         if (found) {
+                          console.warn('[MEMBER-SET] enter-exact:', found.id, found.name);
                           setMemberId(found.id, found.name);
                         }
                         setIsSearching(false);
@@ -1131,6 +1134,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                           key={c.id}
                           onMouseDown={(e) => {
                             e.preventDefault();
+                            console.warn('[MEMBER-SET] dropdown-click:', c.id, c.name);
                             setMemberId(c.id, c.name);
                             setIsSearching(false);
                             setMemberSearchQuery('');

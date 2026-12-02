@@ -1572,6 +1572,7 @@ export const App: React.FC = () => {
         }
 
         if (matchedCust) {
+          console.warn('[MEMBER-SET] scan-autodetect:', matchedCust.id, matchedCust.name);
           const access = checkCustomerBranchAccess(matchedCust, activeStoreId);
           setMemberId(matchedCust.id, matchedCust.name);
           if (!access.allowed) {
@@ -2978,6 +2979,7 @@ export const App: React.FC = () => {
                 return;
               }
             }
+            console.warn('[MEMBER-SET] member-modal:', selectedId, member?.name);
             setMemberId(selectedId, member?.name);
             if (member && navigator.onLine) {
               syncService.refreshSingleCustomerFromCloud(member.id).catch(() => {});
