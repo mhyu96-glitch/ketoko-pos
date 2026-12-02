@@ -33,7 +33,7 @@ export const TUMBUHMAKMUR_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e
 // atas tetap jadi cadangan (aktifkan dengan localStorage
 // 'ketoko_use_cloud_backup' = '1'). (Kunci anon JWT memang tertulis di kode,
 // sama seperti kunci cloud di atas.)
-export const TUMBUHMAKMUR_HOMELAB_URL = 'http://100.76.165.88:3006';
+export const TUMBUHMAKMUR_HOMELAB_URL = 'https://home-lab-server.tailcb5321.ts.net';
 export const TUMBUHMAKMUR_HOMELAB_KEY = 'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ';
 
 const clientCache = new Map<string, SupabaseClient>();
@@ -203,16 +203,19 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
       // Cadangan cloud: kalau localStorage 'ketoko_use_cloud_backup' = '1',
       // pakai project Supabase baru (mis. home lab sedang mati lama).
       const useCloudBackup = localStorage.getItem('ketoko_use_cloud_backup') === '1';
-      // Home lab (HTTP) hanya dipakai kalau aplikasinya disajikan dari home lab
-      // atau jaringan lokal. Dari situs Cloudflare (HTTPS), API home lab diblokir
-      // browser (mixed content), jadi tetap pakai cloud di sana.
+      // Home lab (HTTPS via Tailscale, satu origin dengan aplikasi) hanya
+      // dipakai kalau aplikasinya disajikan dari home lab atau jaringan
+      // lokal. Dari situs Cloudflare (HTTPS), API home lab tidak satu
+      // origin, jadi tetap pakai cloud di sana.
       const isLocalHost =
         host === '100.76.165.88' ||
         host === 'localhost' ||
         host === '127.0.0.1' ||
         host.startsWith('192.168.') ||
         host.startsWith('10.') ||
-        host.startsWith('172.');
+        host.startsWith('172.') ||
+        host === 'home-lab-server.tailcb5321.ts.net' ||
+        host.endsWith('.tailcb5321.ts.net');
       if (!useCloudBackup && isLocalHost) {
         const hl = getTumbuhMakmurHomeLabCluster();
         return {
