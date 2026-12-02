@@ -36,6 +36,18 @@ export const TUMBUHMAKMUR_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e
 export const TUMBUHMAKMUR_HOMELAB_URL = 'http://100.76.165.88:3006';
 export const TUMBUHMAKMUR_HOMELAB_KEY = 'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ';
 
+// Cluster home lab Koperasi MSL - Postgres + PostgREST di server rumah
+// (http://100.76.165.88:3007, hanya bisa dijangkau lewat Tailscale). Dipakai
+// otomatis untuk store-koperasimsl dan store-koperasimsl-cabang sebagai
+// database utama. Kunci anon JWT sama dengan Tumbuh Makmur karena memakai
+// JWT_SECRET yang sama di server (jadi tidak perlu JWT baru).
+// PENTING: Koperasi memakai aplikasi HTTP http://100.76.165.88:8080 (bukan
+// HTTPS :9443), karena proxy HTTPS :9443 hanya meneruskan /rest/v1/ ke
+// gateway Tumbuh Makmur (:3006), bukan ke gateway Koperasi (:3007) — dari
+// halaman HTTPS, API HTTP :3007 akan diblokir mixed content.
+export const KOPERASI_HOMELAB_URL = 'http://100.76.165.88:3007';
+export const KOPERASI_HOMELAB_KEY = TUMBUHMAKMUR_HOMELAB_KEY;
+
 const clientCache = new Map<string, SupabaseClient>();
 
 /**
@@ -108,11 +120,32 @@ export function getTumbuhMakmurHomeLabCluster(): SupabaseCluster {
 }
 
 /**
+ * Mengambil definisi cluster home lab Koperasi MSL (Postgres + PostgREST
+ * di server rumah, gateway :3007). Dipakai otomatis untuk
+ * store-koperasimsl dan store-koperasimsl-cabang sebagai database utama.
+ * Berbeda dengan Tumbuh Makmur, URL di sini SELALU HTTP :3007 dan tidak
+ * memakai origin halaman — karena proxy HTTPS :9443 hanya meneruskan ke
+ * gateway Tumbuh Makmur (:3006). Koperasi dibuka dari aplikasi HTTP
+ * :8080 supaya tidak kena mixed content.
+ */
+export function getKoperasiHomeLabCluster(): SupabaseCluster {
+  return {
+    id: 'cluster-koperasi-homelab',
+    name: 'Home Lab Koperasi MSL (Utama)',
+    url: KOPERASI_HOMELAB_URL,
+    anonKey: KOPERASI_HOMELAB_KEY,
+    isDefault: false,
+    maxStores: 5,
+    notes: 'Database utama di server rumah (Postgres + PostgREST via Tailscale); dipakai dari aplikasi HTTP :8080'
+  };
+}
+
+/**
  * Mengambil daftar seluruh cluster Supabase yang terdaftar
  */
 export function getSupabaseClusters(): SupabaseCluster[] {
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return [getDefaultCluster(), getTumbuhMakmurCluster(), getTumbuhMakmurHomeLabCluster()];
+    return [getDefaultCluster(), getTumbuhMakmurCluster(), getTumbuhMakmurHomeLabCluster(), getKoperasiHomeLabCluster()];
   }
   try {
     const raw = localStorage.getItem('ketoko_supabase_clusters');
@@ -123,7 +156,7 @@ export function getSupabaseClusters(): SupabaseCluster[] {
       }
     }
   } catch {}
-  const defaultList = [getDefaultCluster(), getTumbuhMakmurCluster(), getTumbuhMakmurHomeLabCluster()];
+  const defaultList = [getDefaultCluster(), getTumbuhMakmurCluster(), getTumbuhMakmurHomeLabCluster(), getKoperasiHomeLabCluster()];
   localStorage.setItem('ketoko_supabase_clusters', JSON.stringify(defaultList));
   return defaultList;
 }
@@ -249,6 +282,39 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
         clusterName: tm.name,
         isConfigured: true
       };
+    }
+    // 2c. Koperasi (store-koperasimsl / store-koperasimsl-cabang) memakai
+    // cluster home lab sebagai database utama, kecuali sudah ada kredensial
+    // eksplisit di langkah 1-2 di atas. Kedua cabang berbagi satu database
+    // Koperasi yang sama (satu dataset karyawan). Cadangan cloud:
+    // localStorage 'ketoko_use_cloud_backup' = '1' (jatuh ke fallback
+    // cluster default = project lama, yang sedang terkunci 402 — jadi
+    // untuk kerja harian Koperasi HARUS dibuka dari aplikasi HTTP home
+    // lab :8080, bukan dari Cloudflare).
+    const isKoperasi =
+      activeId === 'store-koperasimsl' ||
+      activeId === 'store-koperasimsl-cabang';
+    if (isKoperasi) {
+      const useCloudBackup = localStorage.getItem('ketoko_use_cloud_backup') === '1';
+      const isLocalHost =
+        host === '100.76.165.88' ||
+        host === 'localhost' ||
+        host === '127.0.0.1' ||
+        host.startsWith('192.168.') ||
+        host.startsWith('10.') ||
+        host.startsWith('172.') ||
+        host === 'home-lab-server.tailcb5321.ts.net' ||
+        host.endsWith('.tailcb5321.ts.net');
+      if (!useCloudBackup && isLocalHost) {
+        const kh = getKoperasiHomeLabCluster();
+        return {
+          url: kh.url,
+          anonKey: kh.anonKey,
+          clusterId: kh.id,
+          clusterName: kh.name,
+          isConfigured: true
+        };
+      }
     }
   }
 
