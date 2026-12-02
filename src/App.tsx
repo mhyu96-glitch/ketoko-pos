@@ -1679,7 +1679,21 @@ export const App: React.FC = () => {
     const now = paymentData.custom_created_at ? new Date(paymentData.custom_created_at) : new Date();
     const currentHost = resolveStoreFromCurrentHost();
     const activeStoreId = localStorage.getItem('ketoko_active_store_id') || currentHost.id;
-    const receiptNumber = `TRX-${now.getFullYear()}${(now.getMonth() + 1).toString().padStart(2, '0')}${now.getDate().toString().padStart(2, '0')}-${Math.floor(1000 + Math.random() * 9000)}`;
+    // Nomor nota harus unik: dulu 4 digit acak (1000-9999) sehingga dua penjualan
+    // di hari yang sama bisa dapat nomor yang sama (pernah terjadi 2x:
+    // TRX-20261029-8101 dan TRX-20261123-1270). Sekarang 6 digit + cek ke
+    // database lokal, diulang bila bentrok.
+    const receiptDatePart = `${now.getFullYear()}${(now.getMonth() + 1).toString().padStart(2, '0')}${now.getDate().toString().padStart(2, '0')}`;
+    let receiptNumber = '';
+    for (let attempt = 0; attempt < 10 && !receiptNumber; attempt++) {
+      const candidate = `TRX-${receiptDatePart}-${Math.floor(100000 + Math.random() * 900000)}`;
+      const exists = await db.transactions.where('receipt_number').equals(candidate).first().catch(() => undefined);
+      if (!exists) receiptNumber = candidate;
+    }
+    if (!receiptNumber) {
+      // Jalan terakhir bila 10 kali bentrok: pakai stempel waktu unik.
+      receiptNumber = `TRX-${receiptDatePart}-${String(Date.now()).slice(-6)}`;
+    }
 
     // Resolve clean customer & member snapshot (Nama, NIK, Afdeling, dan Sisa Saldo Member untuk struk cetak)
     let resolvedMemberCust: Customer | undefined;

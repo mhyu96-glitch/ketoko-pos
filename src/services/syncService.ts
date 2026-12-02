@@ -2774,10 +2774,43 @@ export class SyncService {
         );
       });
 
+      // Cegah pelanggan dobel naik lagi ke cloud (khusus store-01): dua mesin
+      // bisa membuat pelanggan yang sama (nama+telepon sama) dengan id lokal
+      // berbeda. Hanya satu yang di-push: yang masih ada di cloud (hasil
+      // merge), kalau dua-duanya ada, yang paling dulu dibuat. Yang tidak
+      // di-push akan dihapus dari mesin lokal lewat tombstone DELETE_CUSTOMER
+      // saat pull berikutnya. Koperasi dan toko lain tidak diubah perilakunya.
+      let pushList = mergedValid;
+      if (storeId === 'store-01') {
+        const customerKey = (c: any) => {
+          const phone = String(c.phone || '').trim();
+          return `${String(c.name || '').trim().toLowerCase()}|${phone === '-' ? '' : phone}`;
+        };
+        const byKey = new Map<string, any[]>();
+        for (const c of mergedValid) {
+          const k = customerKey(c);
+          const arr = byKey.get(k) || [];
+          arr.push(c);
+          byKey.set(k, arr);
+        }
+        pushList = [];
+        for (const group of byKey.values()) {
+          group.sort((a, b) => {
+            const aInCloud = remoteSecurityMap.has(String(a.id).trim()) ? 0 : 1;
+            const bInCloud = remoteSecurityMap.has(String(b.id).trim()) ? 0 : 1;
+            if (aInCloud !== bInCloud) return aInCloud - bInCloud;
+            const aT = a.created_at ? new Date(a.created_at).getTime() : 0;
+            const bT = b.created_at ? new Date(b.created_at).getTime() : 0;
+            return aT - bT;
+          });
+          pushList.push(group[0]);
+        }
+      }
+
       const chunkSize = 100;
       let pushed = 0;
-      for (let i = 0; i < mergedValid.length; i += chunkSize) {
-        const slice = mergedValid.slice(i, i + chunkSize);
+      for (let i = 0; i < pushList.length; i += chunkSize) {
+        const slice = pushList.slice(i, i + chunkSize);
         const { error } = await upsertCustomerBatchWithFallback(supabase, slice, storeId);
         if (!error) pushed += slice.length;
       }
