@@ -1554,14 +1554,18 @@ export const App: React.FC = () => {
           const cId = (c.id || '').toLowerCase();
           return cCode === queryClean || cId === queryClean;
         });
-        // Prioritas 2: nama persis / HP / nama sebagian
+        // Prioritas 2: nama persis / HP persis. TIDAK ada lagi cocok
+        // sebagian nama (cName.includes): find() mengembalikan pelanggan
+        // PERTAMA yang cocok, jadi teks sebagian (mis. hasil scan yang
+        // nyasar) bisa menempelkan pelanggan pertama (wahyu/PLG-001)
+        // tanpa sengaja. Nama sebagian tetap bisa dipilih lewat dropdown
+        // member (klik), bukan lewat scan otomatis.
         if (!matchedCust) {
           matchedCust = custs.find((c) => {
             const cName = (c.name || '').toLowerCase();
             const cPhone = (c.phone || '').replace(/[^0-9]/g, '');
             return (
               cName === queryClean ||
-              (queryClean.length >= 4 && cName.includes(queryClean) && !/^\d+$/.test(queryClean)) ||
               (queryDigits.length >= 8 && cPhone === queryDigits)
             );
           });

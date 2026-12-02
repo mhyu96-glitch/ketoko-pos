@@ -1057,10 +1057,13 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                             (cleanDigits.length >= 4 && (cCode.replace(/[^0-9]/g, '') === cleanDigits || cPhone === cleanDigits))
                           );
                         });
+                        // Hanya tempel member kalau ketemu persis. Kalau tidak
+                        // ketemu, JANGAN tempel apa-apa (dulu: setMemberId(cleanQ)
+                        // menempelkan teks mentah sebagai member, dan Enter
+                        // kosong menempelkan pelanggan pertama). Kasir pilih
+                        // member lewat dropdown kalau ragu.
                         if (found) {
                           setMemberId(found.id, found.name);
-                        } else {
-                          setMemberId(cleanQ);
                         }
                         setIsSearching(false);
                         setMemberSearchQuery('');
