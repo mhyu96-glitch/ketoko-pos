@@ -26,6 +26,30 @@ import {
   preserveCustomerSecurityMetadata
 } from '../utils/customerAccess';
 
+// UUID deterministik dari sebuah string (hash sinkron, format UUID v5).
+// Dipakai sebagai id baris transaction_items supaya push yang sama berulang
+// kali menimpa baris yang sama, bukan menambah salinan baru.
+function deterministicUuid(seed: string): string {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  let h3 = 0x9e3779b9;
+  let h4 = 0x85ebca6b;
+  for (let i = 0; i < seed.length; i++) {
+    const ch = seed.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+    h3 = Math.imul(h3 ^ ch, 2246822519);
+    h4 = Math.imul(h4 ^ ch, 3266489917);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h3 ^ (h3 >>> 13), 3266489909);
+  h3 = Math.imul(h3 ^ (h3 >>> 16), 2246822507) ^ Math.imul(h4 ^ (h4 >>> 13), 3266489909);
+  h4 = Math.imul(h4 ^ (h4 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+  const b = hex(h1) + hex(h2) + hex(h3) + hex(h4);
+  return `${b.slice(0, 8)}-${b.slice(8, 12)}-5${b.slice(13, 16)}-${'89ab'[h2 % 4]}${b.slice(17, 20)}-${b.slice(20, 32)}`;
+}
+
 function hydrateCloudCustomer(c: Customer, fallbackStoreId: string, existing?: Customer): Customer {
   const sid = c.store_id ? String(c.store_id).trim() : fallbackStoreId;
   const meta = parseEmployeeMeta(c);
@@ -211,6 +235,10 @@ export interface CloudRealtimeCallbacks {
 
 export class SyncService {
   private isSyncing = false;
+  // Penjaga push transaksi: cegah dua push berjalan bersamaan (timer +
+  // manual + antar mesin) yang dulu membuat items dobel karena delete+insert
+  // balapan. Penelepon kedua ikut menunggu push yang sedang jalan.
+  private pushTransactionsInFlight: Promise<{ pushedCount: number }> | null = null;
   private lastSyncTime: string | null = localStorage.getItem('ketoko_last_sync_time');
   private lastError: string | null = null;
   private cloudLiveChannel: any = null;
@@ -1146,7 +1174,52 @@ export class SyncService {
   /**
    * Dorong seluruh transaksi lokal yang belum ada di Supabase Cloud (sinkronisasi 2 arah otomatis)
    */
+  /**
+   * Tulis items satu transaksi ke cloud secara idempotent: tiap baris punya id
+   * deterministik `${trxId}:${product_id}:${index}` sehingga push yang sama
+   * berulang kali menimpa baris yang sama, bukan menambah salinan baru.
+   * Baris lama yang tidak ada lagi di transaksi dihapus. (Dulu: delete +
+   * insert tanpa id -> tiap push menambah salinan UUID baru; laporan
+   * membengkak sampai 12x dan total item 2,3x lipat.)
+   */
+  private async syncTransactionItems(supabase: any, storeId: string, trxId: string, items: any[], createdAt?: string): Promise<void> {
+    const itemsPayload = (items || []).map((it, idx) => ({
+      id: deterministicUuid(`${trxId}:${String(it.product_id)}:${idx}`),
+      transaction_id: trxId,
+      store_id: storeId,
+      product_id: String(it.product_id),
+      product_name: it.product_name,
+      qty: Number(it.qty) || 1,
+      unit: it.unit || 'Pcs',
+      cost_price: Number(it.buy_price) || 0,
+      unit_price: Number(it.price_applied) || 0,
+      subtotal: Number(it.subtotal_item) || 0,
+      created_at: createdAt || new Date().toISOString()
+    }));
+    if (itemsPayload.length > 0) {
+      const { error } = await supabase.from('transaction_items').upsert(itemsPayload, { onConflict: 'id' });
+      if (error) console.warn('[SupabaseSync] Gagal upsert items:', error.message);
+    }
+    const newIds = new Set(itemsPayload.map((p) => p.id));
+    const { data: existing } = await supabase.from('transaction_items').select('id').eq('transaction_id', trxId);
+    const staleIds = (existing || []).map((r: any) => String(r.id)).filter((id: string) => !newIds.has(id));
+    if (staleIds.length > 0) {
+      await supabase.from('transaction_items').delete().in('id', staleIds);
+    }
+  }
+
   async pushLocalTransactionsToSupabase(): Promise<{ pushedCount: number }> {
+    if (this.pushTransactionsInFlight) return this.pushTransactionsInFlight;
+    const run = this.pushLocalTransactionsToSupabaseInner();
+    this.pushTransactionsInFlight = run;
+    try {
+      return await run;
+    } finally {
+      if (this.pushTransactionsInFlight === run) this.pushTransactionsInFlight = null;
+    }
+  }
+
+  private async pushLocalTransactionsToSupabaseInner(): Promise<{ pushedCount: number }> {
     const supabase = getSupabaseClient();
     if (!supabase || !navigator.onLine) return { pushedCount: 0 };
     if (!(await this.isSupabaseReachable())) return { pushedCount: 0 };
@@ -1250,22 +1323,7 @@ export class SyncService {
           }
 
           if (!headerErr) {
-            if (trx.items && trx.items.length > 0) {
-              await supabase.from('transaction_items').delete().eq('transaction_id', trx.id);
-              const itemsPayload = trx.items.map((it) => ({
-                transaction_id: trx.id,
-                store_id: storeId,
-                product_id: String(it.product_id),
-                product_name: it.product_name,
-                qty: Number(it.qty) || 1,
-                unit: it.unit || 'Pcs',
-                cost_price: Number(it.buy_price) || 0,
-                unit_price: Number(it.price_applied) || 0,
-                subtotal: Number(it.subtotal_item) || 0,
-                created_at: trx.created_at || new Date().toISOString()
-              }));
-              await supabase.from('transaction_items').insert(itemsPayload);
-            }
+            await this.syncTransactionItems(supabase, storeId, String(trx.id), trx.items || [], trx.created_at);
 
             await db.transactions.update(trx.id, {
               synced: true,
@@ -1396,24 +1454,7 @@ export class SyncService {
 
             if (headerErr) throw headerErr;
 
-            if (trx.items && trx.items.length > 0) {
-              await supabase.from('transaction_items').delete().eq('transaction_id', trx.id);
-              const itemsPayload = trx.items.map((it) => ({
-                transaction_id: trx.id,
-                store_id: storeId,
-                product_id: String(it.product_id),
-                product_name: it.product_name,
-                qty: Number(it.qty) || 1,
-                unit: it.unit || 'Pcs',
-                cost_price: Number(it.buy_price) || 0,
-                unit_price: Number(it.price_applied) || 0,
-                subtotal: Number(it.subtotal_item) || 0,
-                created_at: trx.created_at || new Date().toISOString()
-              }));
-
-              const { error: itemsErr } = await supabase.from('transaction_items').insert(itemsPayload);
-              if (itemsErr) console.warn('[SupabaseSync] Gagal insert items:', itemsErr.message);
-            }
+            await this.syncTransactionItems(supabase, storeId, String(trx.id), trx.items || [], trx.created_at);
 
             syncedIds.push(trx.id);
             consecutiveErrors = 0;
@@ -1924,23 +1965,7 @@ export class SyncService {
 
           const { error: upsertErr } = await supabase.from('transactions').upsert(trxPayload, { onConflict: 'id' });
           if (!upsertErr) {
-            // Hapus items lama dan ganti dengan yang baru
-            await supabase.from('transaction_items').delete().eq('transaction_id', finalTrx.id);
-            if (finalTrx.items && finalTrx.items.length > 0) {
-              const itemsPayload = finalTrx.items.map((it) => ({
-                transaction_id: finalTrx.id,
-                store_id: activeStoreId,
-                product_id: String(it.product_id),
-                product_name: it.product_name,
-                qty: Number(it.qty) || 1,
-                unit: it.unit || 'Pcs',
-                cost_price: Number(it.buy_price) || 0,
-                unit_price: Number(it.price_applied) || 0,
-                subtotal: Number(it.subtotal_item) || 0,
-                created_at: finalTrx.created_at || new Date().toISOString()
-              }));
-              await supabase.from('transaction_items').insert(itemsPayload);
-            }
+            await this.syncTransactionItems(supabase, activeStoreId, String(finalTrx.id), finalTrx.items || [], finalTrx.created_at);
 
             await db.transactions.update(finalTrx.id, {
               synced: true,
@@ -3107,7 +3132,7 @@ export class SyncService {
       if (cloudItems) {
         for (const item of cloudItems) {
           const list = itemsMap.get(item.transaction_id) || [];
-          list.push({
+          const line = {
             product_id: String(item.product_id),
             product_name: item.product_name,
             qty: Number(item.qty) || 1,
@@ -3116,7 +3141,11 @@ export class SyncService {
             price_applied: Number(item.unit_price) || 0,
             is_wholesale: false,
             subtotal_item: Number(item.subtotal) || 0
-          });
+          };
+          // Pertahanan: bila cloud berisi salinan baris item yang sama
+          // (pernah terjadi sampai 12x), jangan bawa semuanya ke laporan.
+          const isDup = list.some((l) => l.product_id === line.product_id && l.qty === line.qty && l.price_applied === line.price_applied && l.subtotal_item === line.subtotal_item);
+          if (!isDup) list.push(line);
           itemsMap.set(item.transaction_id, list);
         }
       }
