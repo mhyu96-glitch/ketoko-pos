@@ -64,10 +64,24 @@ function resolveInitialTerminalStore() {
   const stores = getStoredStores();
   try {
     const urlParams = new URLSearchParams(window.location.search);
-    const queryStoreId = urlParams.get('store')?.trim();
+    const queryStoreId = urlParams.get('store')?.trim().toLowerCase();
     if (queryStoreId) {
-      const matchedQuery = stores.find((s) => s.id === queryStoreId);
-      return matchedQuery || { ...hostStore, id: queryStoreId, name: queryStoreId, branch: queryStoreId };
+      // resolveStoreFromCurrentHost() sudah memetakan alias (?store=raffasya -> store-raffasya,
+      // ?store=evsagrosir -> store-evsagrosir, ?store=koperasimsl -> store-koperasimsl)
+      const matchedQuery = stores.find(
+        (s) =>
+          s.id.toLowerCase() === queryStoreId ||
+          s.id.toLowerCase() === `store-${queryStoreId}` ||
+          s.subdomain?.toLowerCase() === queryStoreId
+      );
+      if (matchedQuery) {
+        try {
+          localStorage.setItem('ketoko_active_store_id', matchedQuery.id);
+          localStorage.setItem('ketoko_is_clean_store', matchedQuery.isClean ? 'true' : 'false');
+        } catch {}
+        return matchedQuery;
+      }
+      if (hostStore && hostStore.id) return hostStore;
     }
     const hostname = window.location.hostname.toLowerCase();
     const isGenericHost =
@@ -76,13 +90,21 @@ function resolveInitialTerminalStore() {
       hostname.startsWith('192.168.') ||
       hostname.startsWith('10.') ||
       hostname.startsWith('172.') ||
-      hostname.endsWith('.localhost');
+      hostname.endsWith('.localhost') ||
+      hostname.endsWith('.tailcb5321.ts.net');
 
     if (isGenericHost && hostStore.id === 'store-01') {
       const savedId = localStorage.getItem('ketoko_active_store_id')?.trim();
       if (savedId && savedId !== 'store-01') {
-        const matchedSaved = stores.find((s) => s.id === savedId);
-        return matchedSaved || { ...hostStore, id: savedId, name: savedId, branch: savedId };
+        const matchedSaved = stores.find(
+          (s) => s.id === savedId || s.subdomain?.toLowerCase() === savedId.toLowerCase()
+        );
+        if (matchedSaved) {
+          if (savedId !== matchedSaved.id) {
+            try { localStorage.setItem('ketoko_active_store_id', matchedSaved.id); } catch {}
+          }
+          return matchedSaved;
+        }
       }
     }
   } catch {}
@@ -291,6 +313,39 @@ async function seedRaffasyaIfNeeded(storeId: string): Promise<void> {
           await db.products.bulkPut(merged.slice(i, i + 2000));
         }
         localStorage.setItem(seedVerKey, RAFFASYA_SEED_VERSION);
+      }
+    }
+
+    // Seed offline pembelian (598 faktur), 500 nota penjualan terakhir, & 30 supplier hasil migrasi iPos 5
+    const trxSeedVerKey = `ketoko_raffasya_trx_seed_${storeId}`;
+    if (localStorage.getItem(trxSeedVerKey) !== RAFFASYA_SEED_VERSION) {
+      try {
+        const [purRes, trxRes, supRes] = await Promise.all([
+          fetch(`/data/raffasya_purchases.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/raffasya_transactions.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/raffasya_suppliers.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null)
+        ]);
+        if (purRes && purRes.ok) {
+          const purItems = await purRes.json();
+          if (Array.isArray(purItems) && purItems.length > 0) {
+            await db.purchases.bulkPut(purItems);
+          }
+        }
+        if (trxRes && trxRes.ok) {
+          const trxItems = await trxRes.json();
+          if (Array.isArray(trxItems) && trxItems.length > 0) {
+            await db.transactions.bulkPut(trxItems);
+          }
+        }
+        if (supRes && supRes.ok) {
+          const supItems = await supRes.json();
+          if (Array.isArray(supItems) && supItems.length > 0) {
+            await db.suppliers.bulkPut(supItems);
+          }
+        }
+        localStorage.setItem(trxSeedVerKey, RAFFASYA_SEED_VERSION);
+      } catch (e) {
+        console.warn('[Toko Raffasya] Seed riwayat penjualan/pembelian gagal:', e);
       }
     }
   } catch (e) {

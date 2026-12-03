@@ -572,7 +572,14 @@ export function preserveCustomerSecurityMetadata(
  */
 export function normalizeStoreId(storeId?: string | null): string {
   const trimmed = String(storeId || '').trim();
-  return trimmed || 'store-01';
+  if (!trimmed) return 'store-01';
+  const lower = trimmed.toLowerCase();
+  if (lower === 'raffasya' || lower === 'tokoraffasya') return 'store-raffasya';
+  if (lower === 'evsagrosir' || lower === 'evsa') return 'store-evsagrosir';
+  if (lower === 'koperasimsl' || lower === 'koperasi') return 'store-koperasimsl';
+  if (lower === 'koperasimsl-cabang' || lower === 'koperasi-mill') return 'store-koperasimsl-cabang';
+  if (lower === 'tumbuhmakmur') return 'store-01';
+  return trimmed;
 }
 
 /**
