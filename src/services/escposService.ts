@@ -896,14 +896,15 @@ export async function printRawBufferViaSpooler(
       max-width: ${printWidthMm}mm !important;
       margin: 0 !important;
       padding: 1mm 0.5mm 4mm 0.5mm !important;
-      font-family: Consolas, 'Liberation Mono', 'Courier New', monospace;
-      font-size: ${is80 ? '10.5px' : '8.8px'};
+      font-family: 'Courier New', Courier, monospace;
+      font-size: ${is80 ? '12px' : '10.5px'};
       line-height: 1.25;
-      color: #000;
-      background: #fff;
+      color: #000000;
+      background: #ffffff;
       font-weight: 700;
       overflow: hidden;
-      -webkit-print-color-adjust: exact;
+      -webkit-font-smoothing: none;
+      text-rendering: optimizeSpeed;
     }
     pre {
       width: 100%;
@@ -961,8 +962,8 @@ function buildReceiptBarcodeSvg(code: string, is80: boolean): string {
   }
   const svgWidth = is80 ? '48mm' : '34mm';
   return `<div class="center" style="margin-top:4px;">
-    <svg viewBox="0 0 ${x} 24" style="width:${svgWidth};height:22px;display:block;margin:0 auto;">${rects.join('')}</svg>
-    <div style="font-size:${is80 ? '9.5px' : '8px'};font-weight:800;letter-spacing:0.6px;margin-top:1px;">*${escapeReceiptHtml(code)}*</div>
+    <svg viewBox="0 0 ${x} 24" shape-rendering="crispEdges" style="width:${svgWidth};height:22px;display:block;margin:0 auto;">${rects.join('')}</svg>
+    <div style="font-size:${is80 ? '10px' : '9px'};font-weight:700;letter-spacing:0.5px;margin-top:2px;">*${escapeReceiptHtml(code)}*</div>
   </div>`;
 }
 
@@ -1004,8 +1005,9 @@ export async function printThermalReceiptSpooler(
     const eqLine = '<div class="eq-line">================================================================</div>';
     const dashLine = '<div class="dash-line">----------------------------------------------------------------</div>';
 
+    const isPlaceholderLogo = /images\.unsplash\.com/i.test(config.logoUrl || '');
     const logoHtml =
-      config.showLogo && config.logoUrl
+      config.showLogo && config.logoUrl && !isPlaceholderLogo
         ? `<img src="${config.logoUrl}" class="logo" alt="Logo" />`
         : '';
 
@@ -1171,7 +1173,7 @@ export async function printThermalReceiptSpooler(
       bodyInnerHtml = `
         <div>
           ${logoHtml}
-          <div class="center" style="border-bottom:1.5px solid #000;padding-bottom:3px;margin-bottom:3px;">
+          <div class="center" style="border-bottom:2px solid #000;padding-bottom:3px;margin-bottom:3px;">
             <div class="title">${escapeReceiptHtml(storeTitle)}</div>
             ${storeSubLines.map((l) => `<div class="sub">${escapeReceiptHtml(l)}</div>`).join('')}
             <div class="badge">FAKTUR &amp; NOTA RINCI</div>
@@ -1192,7 +1194,7 @@ export async function printThermalReceiptSpooler(
             ${transaction.items
               .map(
                 (item, idx) => `
-              <div class="item-block" style="border-bottom:1px dotted #999;padding-bottom:2px;">
+              <div class="item-block" style="border-bottom:1px dashed #000;padding-bottom:2px;">
                 <div class="item-title">${idx + 1}. ${escapeReceiptHtml(item.product_name)}</div>
                 <div class="row">
                   <span class="lbl" style="padding-left:4px;">${item.qty} x ${formatRupiah(item.price_applied)}</span>
@@ -1283,7 +1285,7 @@ export async function printThermalReceiptSpooler(
               : ''
           }
 
-          <div style="border:1.5px solid #000;padding:3px 4px;margin:3px 0;">
+          <div style="border:2px solid #000;padding:3px 4px;margin:3px 0;">
             <div class="row total-row" style="margin:0;padding:0;">
               <span class="lbl">TOTAL BAYAR</span>
               <span class="amt-bold">${formatRupiah(transaction.grand_total)}</span>
@@ -1332,31 +1334,31 @@ export async function printThermalReceiptSpooler(
       max-width: ${printWidthMm}mm !important;
       margin: 0 !important;
       padding: ${is80 ? '1.5mm 1mm 5mm 1mm' : '1mm 0.4mm 4mm 0.2mm'} !important;
-      font-family: Consolas, 'Liberation Mono', 'Courier New', monospace;
-      font-size: ${is80 ? '11px' : style === 'compact' ? '8.5px' : '9px'};
-      line-height: 1.25;
+      font-family: 'Courier New', Courier, 'Liberation Mono', monospace;
+      font-size: ${is80 ? '12px' : style === 'compact' ? '10px' : '10.5px'};
+      line-height: 1.28;
       color: #000000;
       background: #ffffff;
-      font-weight: 600;
+      font-weight: 700;
       overflow: hidden;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
+      -webkit-font-smoothing: none;
+      text-rendering: optimizeSpeed;
     }
     .classic-wrap { text-transform: uppercase; }
     .center { text-align: center; width: 100%; }
     .right { text-align: right; }
-    .bold { font-weight: 800; }
+    .bold { font-weight: 700; }
     .title {
-      font-size: ${is80 ? '13px' : '10.5px'};
-      font-weight: 900;
+      font-size: ${is80 ? '14px' : '12px'};
+      font-weight: 700;
       line-height: 1.2;
       margin-bottom: 1.5px;
       word-break: break-word;
       overflow-wrap: break-word;
     }
     .sub {
-      font-size: ${is80 ? '10px' : '8.5px'};
-      line-height: 1.2;
+      font-size: ${is80 ? '11px' : '9.5px'};
+      line-height: 1.25;
       word-break: break-word;
       overflow-wrap: break-word;
     }
@@ -1364,13 +1366,13 @@ export async function printThermalReceiptSpooler(
       width: 100%;
       overflow: hidden;
       white-space: nowrap;
-      font-weight: 800;
-      line-height: 1.05;
+      font-weight: 700;
+      line-height: 1.1;
       margin: 2px 0;
       letter-spacing: 0px;
     }
-    .divider { width: 100%; border-top: 1px dashed #000; margin: 3px 0; }
-    .divider-double { width: 100%; border-top: 2px solid #000; margin: 3px 0; }
+    .divider { width: 100%; border-top: 1px dashed #000000; margin: 3px 0; }
+    .divider-double { width: 100%; border-top: 2px solid #000000; margin: 3px 0; }
     .row {
       display: flex;
       justify-content: space-between;
@@ -1395,13 +1397,13 @@ export async function printThermalReceiptSpooler(
       white-space: nowrap !important;
       flex-shrink: 0 !important;
       text-align: right;
-      font-weight: 900;
+      font-weight: 700;
     }
     .item-block { width: 100%; margin: 2px 0; }
-    .item-title { font-weight: 800; line-height: 1.2; word-break: break-word; overflow-wrap: break-word; }
-    .total-row { font-size: ${is80 ? '12.5px' : '10.5px'}; font-weight: 900; padding: 1.5px 0; }
-    .logo { max-width: ${is80 ? '34mm' : '24mm'}; max-height: 16mm; object-fit: contain; margin: 0 auto 2px auto; display: block; filter: grayscale(100%) contrast(150%); }
-    .badge { border: 1px solid #000; padding: 1px 4px; font-weight: 800; display: inline-block; margin: 2px 0; font-size: ${is80 ? '10px' : '8.5px'}; }
+    .item-title { font-weight: 700; line-height: 1.25; word-break: break-word; overflow-wrap: break-word; }
+    .total-row { font-size: ${is80 ? '13.5px' : '11.5px'}; font-weight: 700; padding: 1.5px 0; }
+    .logo { max-width: ${is80 ? '34mm' : '24mm'}; max-height: 16mm; object-fit: contain; margin: 0 auto 2px auto; display: block; filter: grayscale(100%) contrast(250%); image-rendering: pixelated; }
+    .badge { border: 1px solid #000000; padding: 1px 4px; font-weight: 700; display: inline-block; margin: 2px 0; font-size: ${is80 ? '10.5px' : '9.5px'}; }
   </style>
 </head>
 <body>
@@ -1785,14 +1787,14 @@ export function generateDotMatrixHTML(
       margin: 0 !important;
       padding: 0 !important;
       background: #ffffff;
-      -webkit-print-color-adjust: exact;
-      print-color-adjust: exact;
     }
     body {
-      font-family: 'Courier New', Courier, monospace, 'Lucida Console';
-      font-size: ${isA4Full ? '12px' : '11.5px'};
+      font-family: 'Courier New', Courier, monospace;
+      font-size: ${isA4Full ? '12px' : '12px'};
       line-height: ${isA4Full ? '1.3' : '1.25'};
       color: #000000;
+      -webkit-font-smoothing: none;
+      text-rendering: optimizeSpeed;
     }
     .faktur-container {
       width: 100%;
@@ -1844,7 +1846,7 @@ export function generateDotMatrixHTML(
     }
     .sep-line {
       border: none;
-      border-top: 1.5px dashed #000000;
+      border-top: 1px dashed #000000;
       margin: ${isA4Full ? '5px 0' : '4px 0'};
     }
     .info-table td {
@@ -1855,25 +1857,27 @@ export function generateDotMatrixHTML(
       font-size: ${isA4Full ? '12px' : '11.5px'};
     }
     .status-box {
-      font-weight: 800;
-      border-bottom: 1px dotted #000;
+      font-weight: 700;
+      border-bottom: 1px solid #000000;
     }
     .item-table {
       margin: ${isA4Full ? '5px 0' : '4px 0'};
     }
     .item-table th {
       text-align: left;
-      font-size: ${isA4Full ? '11.5px' : '11px'};
+      font-size: ${isA4Full ? '12px' : '11.5px'};
       padding: ${isA4Full ? '6px 3px' : '6px 3px'};
       border-top: 2px solid #000000;
       border-bottom: 2px solid #000000;
-      font-weight: 900;
-      background: #f2f2f2;
+      font-weight: 700;
+      background: #ffffff;
+      color: #000000;
     }
     .item-table td {
       padding: ${isA4Full ? '5px 3px' : '5px 3px'};
-      font-size: ${isA4Full ? '11.5px' : '11px'};
-      border-bottom: 1px dotted #ddd;
+      font-size: ${isA4Full ? '12px' : '11.5px'};
+      border-bottom: 1px dashed #000000;
+      color: #000000;
     }
     .item-name {
       font-weight: 700;
@@ -1881,35 +1885,35 @@ export function generateDotMatrixHTML(
     }
     .empty-row td {
       height: ${isA4Full ? '24px' : '25px'};
-      border-bottom: 1px dotted #e5e5e5;
+      border-bottom: none;
     }
     .text-muted {
-      color: #bbb;
+      color: #000000;
     }
     .text-right { text-align: right; }
     .text-center { text-align: center; }
     .font-mono { font-family: 'Courier New', Courier, monospace; }
     .font-bold { font-weight: bold; }
     .terbilang-box {
-      border: 1.5px dashed #000000;
+      border: 1px dashed #000000;
       padding: ${isA4Full ? '5px 7px' : '5px 7px'};
-      background: #fafafa;
+      background: #ffffff;
       margin-bottom: 3px;
     }
     .terbilang-label {
-      font-size: ${isA4Full ? '9px' : '9px'};
-      font-weight: 900;
+      font-size: ${isA4Full ? '10px' : '10px'};
+      font-weight: 700;
       letter-spacing: 0.5px;
     }
     .terbilang-text {
-      font-size: ${isA4Full ? '11px' : '10.5px'};
+      font-size: ${isA4Full ? '11px' : '11px'};
       font-style: italic;
       font-weight: 700;
       line-height: 1.3;
     }
     .notice-box {
-      font-size: 9.5px;
-      color: #333;
+      font-size: 10px;
+      color: #000000;
       line-height: 1.3;
       margin-top: 3px;
     }
@@ -1951,9 +1955,12 @@ export function generateDotMatrixHTML(
         height: 100% !important;
         margin: 0 !important;
         padding: 0 !important;
+        background: #ffffff !important;
+        color: #000000 !important;
+      }
+      * {
         background: transparent !important;
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
+        color: #000000 !important;
       }
       .faktur-container {
         width: 100% !important;
