@@ -88,9 +88,22 @@ export function formatVfdKeyVal(label: string, amount: number): string {
   return (shortLabel + bareAmt.padStart(VFD_COLS - shortLabel.length, ' ')).slice(0, VFD_COLS);
 }
 
+/**
+ * Preserves exact 20-char spacing (centered padding, right-aligned Rupiah, marquee offsets)
+ * without trimming leading/inner spaces, while keeping bytes strictly ASCII printable (0x20-0x7E).
+ */
+function ensureRawVfd20(line: string): string {
+  const safe = String(line || '')
+    .normalize('NFKD')
+    .replace(/[^\x20-\x7E]/g, ' ');
+  if (safe.length === VFD_COLS) return safe;
+  if (safe.length > VFD_COLS) return safe.slice(0, VFD_COLS);
+  return formatVfdLine(safe, 'center');
+}
+
 export function encodeVfdFrame(line1: string, line2: string, protocol: VfdProtocol): Uint8Array {
-  const l1 = formatVfdLine(line1, 'left');
-  const l2 = formatVfdLine(line2, 'left');
+  const l1 = ensureRawVfd20(line1);
+  const l2 = ensureRawVfd20(line2);
   const enc = new TextEncoder();
   const b1 = enc.encode(l1);
   const b2 = enc.encode(l2);
@@ -360,8 +373,8 @@ class VfdDisplayManager {
 
   public writeLines(line1: string, line2: string, protocolOverride?: VfdProtocol): Promise<boolean> {
     const cfg = loadVfdConfig();
-    const l1 = line1.length === VFD_COLS ? line1 : formatVfdLine(line1, 'left');
-    const l2 = line2.length === VFD_COLS ? line2 : formatVfdLine(line2, 'left');
+    const l1 = line1.length === VFD_COLS ? ensureRawVfd20(line1) : formatVfdLine(line1, 'center');
+    const l2 = line2.length === VFD_COLS ? ensureRawVfd20(line2) : formatVfdLine(line2, 'center');
     this.lastLines = [l1, l2];
 
     if (!cfg.enabled && !protocolOverride) return Promise.resolve(false);
@@ -449,7 +462,7 @@ class VfdDisplayManager {
     }
 
     const focus = activeItem || items[0];
-    const itemLine = formatVfdLine(`${focus.qty}x ${focus.product_name}`, 'left');
+    const itemLine = formatVfdLine(`${focus.qty}x ${focus.product_name}`, 'center');
     const totalLine = formatVfdKeyVal('TOTAL:', grandTotal);
     void this.writeLines(itemLine, totalLine);
   }
@@ -512,7 +525,7 @@ class VfdDisplayManager {
     }
 
     const ok1 = await this.writeLines(
-      formatVfdLine('2x Aqua 600ml', 'left'),
+      formatVfdLine('2x Aqua 600ml', 'center'),
       formatVfdKeyVal('TOTAL:', 7000),
       cfg.protocol
     );

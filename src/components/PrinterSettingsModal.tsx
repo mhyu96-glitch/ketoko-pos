@@ -1921,7 +1921,7 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
                 {(() => {
                   const previewLine1 =
                     vfdPreviewMode === 'SCAN'
-                      ? formatVfdLine('2x Aqua 600ml', 'left')
+                      ? formatVfdLine('2x Aqua 600ml', 'center')
                       : vfdPreviewMode === 'PAY'
                       ? formatVfdKeyVal('BAYAR:', 200000)
                       : getVfdMarqueeFrame(
