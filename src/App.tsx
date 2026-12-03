@@ -351,11 +351,14 @@ async function seedRaffasyaIfNeeded(
         readyProducts = merged;
         onProductsReady?.(merged);
 
-        // Simpan ke IndexedDB dalam batch besar (5.000/batch) di latar belakang
+        // Simpan ke IndexedDB di latar belakang dengan jeda singkat antar-batch
+        // agar TIDAK PERNAH mengunci proses Login (db.users) maupun klik kasir!
         void (async () => {
           try {
-            for (let i = 0; i < merged.length; i += 5000) {
-              await db.products.bulkPut(merged.slice(i, i + 5000));
+            await new Promise((r) => setTimeout(r, 1500));
+            for (let i = 0; i < merged.length; i += 1500) {
+              await db.products.bulkPut(merged.slice(i, i + 1500));
+              await new Promise((r) => setTimeout(r, 120));
             }
             localStorage.setItem(seedVerKey, RAFFASYA_SEED_VERSION);
           } catch (bgErr) {
