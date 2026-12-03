@@ -344,6 +344,9 @@ async function seedRaffasyaIfNeeded(storeId: string): Promise<void> {
           }
         }
         localStorage.setItem(trxSeedVerKey, RAFFASYA_SEED_VERSION);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ketoko_transactions_refreshed'));
+        }
       } catch (e) {
         console.warn('[Toko Raffasya] Seed riwayat penjualan/pembelian gagal:', e);
       }
@@ -988,7 +991,12 @@ export const App: React.FC = () => {
         ]);
       }
 
-      const allTrx = await db.transactions.orderBy('created_at').reverse().limit(300).toArray();
+      const allTrx =
+        activeStore === 'store-01'
+          ? await db.transactions.orderBy('created_at').reverse().limit(400).toArray()
+          : (await db.transactions.where('store_id').equals(activeStore).toArray())
+              .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+              .slice(0, 500);
       const filteredTrx = filterTrxForActiveStore(allTrx, activeStore);
       setTransactions(filteredTrx);
       return filteredTrx;
@@ -1618,7 +1626,12 @@ export const App: React.FC = () => {
       try {
         const currentHost = resolveStoreFromCurrentHost();
         const activeStoreId = localStorage.getItem('ketoko_active_store_id') || currentHost.id;
-        const allTrx = await db.transactions.orderBy('created_at').reverse().limit(100).toArray();
+        const allTrx =
+          activeStoreId === 'store-01'
+            ? await db.transactions.orderBy('created_at').reverse().limit(300).toArray()
+            : (await db.transactions.where('store_id').equals(activeStoreId).toArray())
+                .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+                .slice(0, 500);
         setTransactions(filterTrxForActiveStore(allTrx, activeStoreId));
       } catch {}
     };
@@ -2626,6 +2639,10 @@ export const App: React.FC = () => {
 
     const currentActive = localStorage.getItem('ketoko_active_store_id') || 'store-01';
     if (store.id === currentActive) {
+      if (products.length === 0) {
+        await loadLocalProducts();
+        await loadTransactions();
+      }
       setCurrentView('pos');
       return;
     }
@@ -2660,10 +2677,14 @@ export const App: React.FC = () => {
 
     if (store.isClean || store.id !== 'store-01') {
       await seedKoperasiMslIfNeeded(store.id);
+      await seedEvsaGrosirIfNeeded(store.id);
+      await seedRaffasyaIfNeeded(store.id);
       const allProds = await db.products.toArray();
-      setProducts(allProds.filter((p: any) => p.store_id === store.id));
-      const allTrxs = await db.transactions.toArray();
-      setTransactions(allTrxs.filter((t: any) => t.store_id === store.id));
+      setProducts(sortProductsForDisplay(allProds, store.id));
+      const storeTrxs = (await db.transactions.where('store_id').equals(store.id).toArray())
+        .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
+        .slice(0, 500);
+      setTransactions(storeTrxs);
 
       // Jika toko bersih baru, bersihkan pelanggan luar yang bocor dari IndexedDB toko ini
       try {

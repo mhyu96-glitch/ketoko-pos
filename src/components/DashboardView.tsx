@@ -115,19 +115,21 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
 
   React.useEffect(() => {
     if (!initialProducts || initialProducts.length === 0) {
-      if (currentStoreInfo.isClean && currentStoreInfo.id !== 'store-01') {
-        setLocalProducts([]);
-      } else {
-        db.products.toArray().then(prods => {
-          setLocalProducts(prods.filter((p: any) => {
-            if (currentStoreInfo.id === 'store-01') return !p.store_id || p.store_id === 'store-01';
-            return p.store_id === currentStoreInfo.id;
-          }));
-        });
-      }
+      db.products.toArray().then(prods => {
+        setLocalProducts(prods.filter((p: any) => {
+          if (currentStoreInfo.id === 'store-01') return !p.store_id || p.store_id === 'store-01';
+          return p.store_id === currentStoreInfo.id;
+        }));
+      }).catch(() => {});
     }
     if (initialTransactions === undefined) {
-      db.transactions.orderBy('created_at').reverse().limit(100).toArray().then(trxs => {
+      const fetchTrx =
+        currentStoreInfo.id === 'store-01'
+          ? db.transactions.orderBy('created_at').reverse().limit(300).toArray()
+          : db.transactions.where('store_id').equals(currentStoreInfo.id).toArray().then((list) =>
+              list.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, 500)
+            );
+      fetchTrx.then(trxs => {
         setLocalTransactions(trxs.filter(isTrxForThisStore));
       }).catch(() => {});
     }
@@ -152,7 +154,13 @@ export const DashboardView: React.FC<DashboardViewProps> = React.memo(({
       }
     };
     const handleTrxRefreshed = () => {
-      db.transactions.orderBy('created_at').reverse().limit(100).toArray().then(trxs => {
+      const fetchTrx =
+        currentStoreInfo.id === 'store-01'
+          ? db.transactions.orderBy('created_at').reverse().limit(300).toArray()
+          : db.transactions.where('store_id').equals(currentStoreInfo.id).toArray().then((list) =>
+              list.sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || ''))).slice(0, 500)
+            );
+      fetchTrx.then(trxs => {
         setLocalTransactions(trxs.filter(isTrxForThisStore));
       }).catch(() => {});
     };

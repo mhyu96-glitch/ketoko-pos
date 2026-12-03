@@ -1,5 +1,5 @@
 // Ketoko POS & Portal Karyawan - Offline-First Service Worker
-const CACHE_NAME = 'ketoko-pos-pwa-v40';
+const CACHE_NAME = 'ketoko-pos-pwa-v41';
 
 const STATIC_PRECACHE = [
   '/',
@@ -49,8 +49,12 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // API LAN selalu langsung ke jaringan tanpa di-cache
-  if (url.pathname.startsWith('/api/')) {
+  // API LAN & API PostgREST Home Lab (/rest/v1/, /koperasi/rest/v1/) selalu langsung ke jaringan tanpa di-cache
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/rest/v1/') ||
+    url.pathname.startsWith('/koperasi/rest/v1/')
+  ) {
     event.respondWith(fetch(req));
     return;
   }
