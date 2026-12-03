@@ -58,6 +58,12 @@ import {
   getStoredStores
 } from './services/storeRegistry';
 import { checkCustomerBranchAccess, normalizeStoreId, isCustomerBelongsToStoreOrCluster, getStoreClusterId, isCooperativeStore } from './utils/customerAccess';
+import {
+  getBackupFolderStatus,
+  onAutoBackupUpdated,
+  requestBackupFolderPermission,
+  startAutoBackupScheduler,
+} from './services/autoBackupService';
 
 function resolveInitialTerminalStore() {
   const hostStore = resolveStoreFromCurrentHost();
@@ -493,6 +499,33 @@ export const App: React.FC = () => {
     const store = resolveInitialTerminalStore();
     return store.id;
   });
+
+  const [backupPromptFolder, setBackupPromptFolder] = useState<string | null>(null);
+  const activeStoreIdRef = useRef<string>(activeStoreId);
+  activeStoreIdRef.current = activeStoreId;
+
+  // Auto-backup background scheduler & permission check on browser restart
+  useEffect(() => {
+    const refreshPrompt = async () => {
+      try {
+        const st = await getBackupFolderStatus(activeStoreIdRef.current);
+        if (st.hasFolder && st.config.enabled && st.permission === 'prompt') {
+          setBackupPromptFolder(st.folderName);
+        } else {
+          setBackupPromptFolder(null);
+        }
+      } catch {
+        setBackupPromptFolder(null);
+      }
+    };
+    refreshPrompt();
+    const stopScheduler = startAutoBackupScheduler(() => activeStoreIdRef.current);
+    const stopListen = onAutoBackupUpdated(() => { refreshPrompt(); });
+    return () => {
+      stopScheduler();
+      stopListen();
+    };
+  }, [activeStoreId]);
 
   // Store Profile State (Custom POS Name & Branch Subtitle)
   const [storeProfile, setStoreProfile] = useState<{
@@ -3001,6 +3034,24 @@ export const App: React.FC = () => {
           <div className="bg-[#2a1a12] text-white text-xs sm:text-sm font-bold px-4 py-2.5 rounded-2xl shadow-2xl border border-[#ddc3aa] flex items-center space-x-2">
             <span>{syncToastMessage}</span>
           </div>
+        </div>
+      )}
+
+      {/* 1-Click Re-enable Auto-Backup Folder Permission Pill (muncul hanya setelah PC/browser restart bila folder backup aktif) */}
+      {backupPromptFolder && currentUser && (
+        <div className="fixed bottom-4 left-4 z-40">
+          <button
+            type="button"
+            onClick={async () => {
+              const res = await requestBackupFolderPermission(activeStoreId);
+              if (res.ok) setBackupPromptFolder(null);
+              setSyncToastMessage(res.ok ? `✅ ${res.message}` : `⚠️ ${res.message}`);
+              setTimeout(() => setSyncToastMessage(null), 4500);
+            }}
+            className="bg-amber-900 hover:bg-amber-950 text-amber-50 text-xs font-bold px-3.5 py-2 rounded-xl shadow-xl border border-amber-400/50 flex items-center space-x-2 transition-all"
+          >
+            <span>📁 Aktifkan Backup Otomatis ({backupPromptFolder})</span>
+          </button>
         </div>
       )}
 

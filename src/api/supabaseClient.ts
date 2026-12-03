@@ -38,6 +38,23 @@ export const KOPERASI_HOMELAB_URL = 'http://100.76.165.88:3007';
 export const TUMBUHMAKMUR_HOMELAB_KEY = 'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ';
 
 /**
+ * Subdomain publik (*.ketokopos.online) yang diteruskan langsung ke server Home Lab
+ * via Cloudflare Tunnel (same-origin /rest/v1/ -> ketoko-gateway:3006).
+ * Catatan: koperasimsl*.ketokopos.online sengaja TIDAK dimasukkan dulu agar operasional
+ * Koperasi Cloud tetap berjalan seperti biasa sampai waktu migrasi.
+ */
+const HOME_LAB_PUBLIC_SUBDOMAINS = new Set([
+  'tumbuhmakmur.ketokopos.online',
+  'evsagrosir.ketokopos.online',
+  'raffasya.ketokopos.online'
+]);
+
+export function isHomeLabPublicHost(hostname?: string | null): boolean {
+  if (!hostname) return false;
+  return HOME_LAB_PUBLIC_SUBDOMAINS.has(hostname.toLowerCase());
+}
+
+/**
  * Menandai apakah URL endpoint adalah server Home Lab / lokal (Postgres + PostgREST,
  * 0 biaya egress, tanpa Supabase Realtime WebSocket).
  */
@@ -53,7 +70,8 @@ export function isHomeLabEndpoint(url?: string | null): boolean {
       host.startsWith('10.') ||
       host.startsWith('172.') ||
       host === 'home-lab-server.tailcb5321.ts.net' ||
-      host.endsWith('.tailcb5321.ts.net')
+      host.endsWith('.tailcb5321.ts.net') ||
+      isHomeLabPublicHost(host)
     );
   } catch {
     return false;
@@ -112,10 +130,10 @@ export function getTumbuhMakmurHomeLabCluster(): SupabaseCluster {
   // pada DNS nama Tailscale dan tidak ikut rusak kalau HTTPS bermasalah.
   let url = TUMBUHMAKMUR_HOMELAB_URL;
   if (typeof window !== 'undefined') {
-    const host = window.location.hostname;
+    const host = window.location.hostname.toLowerCase();
     if (
       window.location.protocol === 'https:' &&
-      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net'))
+      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net') || isHomeLabPublicHost(host))
     ) {
       url = `${window.location.protocol}//${window.location.host}`;
     }
@@ -163,10 +181,10 @@ export function getKoperasiHomeLabCluster(): SupabaseCluster {
 export function getEvsaHomeLabCluster(): SupabaseCluster {
   let url = TUMBUHMAKMUR_HOMELAB_URL;
   if (typeof window !== 'undefined') {
-    const host = window.location.hostname;
+    const host = window.location.hostname.toLowerCase();
     if (
       window.location.protocol === 'https:' &&
-      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net'))
+      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net') || isHomeLabPublicHost(host))
     ) {
       url = `${window.location.protocol}//${window.location.host}`;
     }
@@ -188,10 +206,10 @@ export function getEvsaHomeLabCluster(): SupabaseCluster {
 export function getRaffasyaHomeLabCluster(): SupabaseCluster {
   let url = TUMBUHMAKMUR_HOMELAB_URL;
   if (typeof window !== 'undefined') {
-    const host = window.location.hostname;
+    const host = window.location.hostname.toLowerCase();
     if (
       window.location.protocol === 'https:' &&
-      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net'))
+      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net') || isHomeLabPublicHost(host))
     ) {
       url = `${window.location.protocol}//${window.location.host}`;
     }
@@ -295,6 +313,7 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
       host.startsWith('172.') ||
       host === 'home-lab-server.tailcb5321.ts.net' ||
       host.endsWith('.tailcb5321.ts.net');
+    const isHomeLabSubdomain = isHomeLabPublicHost(host);
     const useCloudBackup = localStorage.getItem('ketoko_use_cloud_backup') === '1';
 
     const isKoperasiTarget =
@@ -302,11 +321,13 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
       queryStoreParam.startsWith('store-koperasimsl') ||
       (!queryStoreParam && Boolean(targetId && targetId.startsWith('store-koperasimsl')));
     const isEvsaTarget =
+      host === 'evsagrosir.ketokopos.online' ||
       queryStoreParam === 'evsa' ||
       queryStoreParam === 'evsagrosir' ||
       queryStoreParam === 'store-evsagrosir' ||
       (!queryStoreParam && targetId === 'store-evsagrosir');
     const isRaffasyaTarget =
+      host === 'raffasya.ketokopos.online' ||
       queryStoreParam === 'raffasya' ||
       queryStoreParam === 'tokoraffasya' ||
       queryStoreParam === 'store-raffasya' ||
@@ -322,7 +343,7 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
         host === 'tumbuhmakmur.ketokopos.online' ||
         host.endsWith('.tumbuhmakmur.ketokopos.online'));
 
-    if (isLocalHost && !useCloudBackup) {
+    if ((isLocalHost || isHomeLabSubdomain) && !useCloudBackup) {
       if (isKoperasiTarget) {
         const kopHl = getKoperasiHomeLabCluster();
         return {

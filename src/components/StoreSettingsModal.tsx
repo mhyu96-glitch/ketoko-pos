@@ -23,7 +23,11 @@ import {
   RotateCcw,
   Receipt,
   CreditCard,
-  AlertTriangle
+  AlertTriangle,
+  FolderOpen,
+  ShieldCheck,
+  Clock,
+  RefreshCw
 } from 'lucide-react';
 import { db } from '../db';
 import type { User, Product, StoreProfile } from '../types';
@@ -31,6 +35,17 @@ import { useTheme, type ThemeCategory } from '../context/ThemeContext';
 import { CustomSelect } from './CustomSelect';
 import { getStoredStores, resolveStoreFromCurrentHost, type RegisteredStoreInfo } from '../services/storeRegistry';
 import { getCurrentActiveStoreId, getStoreDisplayName, normalizeStoreId } from '../utils/customerAccess';
+import {
+  buildStoreBackupPayload,
+  clearBackupFolder,
+  getBackupFolderStatus,
+  onAutoBackupUpdated,
+  pickBackupFolder,
+  requestBackupFolderPermission,
+  runBackupToFolder,
+  saveAutoBackupConfig,
+  type BackupFolderStatus,
+} from '../services/autoBackupService';
 
 interface StoreSettingsModalProps {
   isOpen: boolean;
@@ -108,15 +123,38 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
   // CSV & Backup Notifications
   const [csvStatus, setCsvStatus] = useState<string | null>(null);
   const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const [folderBackupStatus, setFolderBackupStatus] = useState<BackupFolderStatus | null>(null);
+  const [isFolderBackingUp, setIsFolderBackingUp] = useState(false);
+  const [isPersistentStorage, setIsPersistentStorage] = useState<boolean | null>(null);
+
+  const refreshFolderBackupStatus = async (storeIdOverride?: string) => {
+    const sid = storeIdOverride || getCurrentActiveStoreId();
+    const status = await getBackupFolderStatus(sid);
+    setFolderBackupStatus(status);
+    try {
+      if (navigator.storage && typeof navigator.storage.persisted === 'function') {
+        setIsPersistentStorage(await navigator.storage.persisted());
+      }
+    } catch {}
+  };
 
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab);
-      setTerminalStoreId(getCurrentActiveStoreId());
+      const currentSid = getCurrentActiveStoreId();
+      setTerminalStoreId(currentSid);
       setRegisteredStores(getStoredStores());
       loadUsers();
+      refreshFolderBackupStatus(currentSid);
     }
   }, [isOpen, initialTab]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    return onAutoBackupUpdated(() => {
+      refreshFolderBackupStatus();
+    });
+  }, [isOpen]);
 
   const loadUsers = async () => {
     const allUsers = await db.users.toArray();
@@ -268,56 +306,69 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
     reader.readAsText(file);
   };
 
-  // Backup Full DB JSON
+  // Backup Full DB JSON (sesuai toko aktif)
   const handleBackupDatabase = async () => {
     try {
-      const [prods, trxs, custs, sups, debts, recs, purchases, pReturns, sReturns, movements, dbUsers] = await Promise.all([
-        db.products.toArray(),
-        db.transactions.toArray(),
-        db.customers.toArray(),
-        db.suppliers.toArray(),
-        db.debts.toArray(),
-        db.receivables.toArray(),
-        db.purchases.toArray(),
-        db.purchaseReturns.toArray(),
-        db.salesReturns.toArray(),
-        db.stockMovements.toArray(),
-        db.users.toArray()
-      ]);
-
-      const fullBackup = {
-        app: 'KetokoPOS',
-        version: '2.0.0',
-        timestamp: new Date().toISOString(),
-        storeProfile: storeProfile,
-        data: {
-          products: prods,
-          transactions: trxs,
-          customers: custs,
-          suppliers: sups,
-          debts: debts,
-          receivables: recs,
-          purchases: purchases,
-          purchaseReturns: pReturns,
-          salesReturns: sReturns,
-          stockMovements: movements,
-          users: dbUsers
-        }
-      };
-
-      const blob = new Blob([JSON.stringify(fullBackup, null, 2)], { type: 'application/json' });
+      const activeSid = getCurrentActiveStoreId();
+      const fullBackup = await buildStoreBackupPayload(activeSid);
+      const blob = new Blob([JSON.stringify(fullBackup)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
-      link.download = `backup_ketoko_pos_${new Date().toISOString().split('T')[0]}_${Date.now()}.json`;
+      const slug = activeSid.replace(/^store-/, '');
+      link.download = `backup_ketoko_${slug}_${new Date().toISOString().split('T')[0]}.json`;
       link.click();
       URL.revokeObjectURL(url);
 
-      setBackupStatus('File backup lengkap database berhasil diunduh.');
+      setBackupStatus('File backup lengkap database toko berhasil diunduh.');
       setTimeout(() => setBackupStatus(null), 4000);
     } catch (err: any) {
       alert('Gagal backup database: ' + err.message);
     }
+  };
+
+  // Auto-Backup ke Folder Pilihan (File System Access API)
+  const handlePickBackupFolder = async () => {
+    setIsFolderBackingUp(true);
+    try {
+      const res = await pickBackupFolder(getCurrentActiveStoreId());
+      setBackupStatus(res.message);
+      setTimeout(() => setBackupStatus(null), 5000);
+      await refreshFolderBackupStatus();
+    } finally {
+      setIsFolderBackingUp(false);
+    }
+  };
+
+  const handleRunFolderBackupNow = async () => {
+    setIsFolderBackingUp(true);
+    try {
+      const sid = getCurrentActiveStoreId();
+      const st = await getBackupFolderStatus(sid);
+      const res =
+        st.hasFolder && st.permission !== 'granted'
+          ? await requestBackupFolderPermission(sid)
+          : await runBackupToFolder(sid, 'manual');
+      setBackupStatus(res.message);
+      setTimeout(() => setBackupStatus(null), 5000);
+      await refreshFolderBackupStatus(sid);
+    } finally {
+      setIsFolderBackingUp(false);
+    }
+  };
+
+  const handleClearBackupFolder = async () => {
+    if (!window.confirm('Lepas folder tujuan backup otomatis? File backup yang sudah tersimpan di folder tidak akan dihapus.')) return;
+    await clearBackupFolder(getCurrentActiveStoreId());
+    setBackupStatus('Folder backup otomatis dilepas.');
+    setTimeout(() => setBackupStatus(null), 3500);
+    await refreshFolderBackupStatus();
+  };
+
+  const handleUpdateAutoBackupConfig = (patch: Partial<NonNullable<BackupFolderStatus['config']>>) => {
+    const sid = getCurrentActiveStoreId();
+    saveAutoBackupConfig(sid, patch);
+    refreshFolderBackupStatus(sid);
   };
 
   // Restore DB JSON
@@ -350,6 +401,7 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
         if (backup.data.salesReturns?.length) await db.salesReturns.bulkPut(backup.data.salesReturns);
         if (backup.data.stockMovements?.length) await db.stockMovements.bulkPut(backup.data.stockMovements);
         if (backup.data.users?.length) await db.users.bulkPut(backup.data.users);
+        if (backup.data.memberDeposits?.length) await db.memberDeposits.bulkPut(backup.data.memberDeposits);
 
         if (backup.storeProfile) {
           localStorage.setItem('ketoko_store_profile', JSON.stringify(backup.storeProfile));
@@ -1123,11 +1175,192 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
               )}
 
               {/* Section 1: Backup & Restore */}
-              <div className="space-y-2">
-                <h4 className="text-xs font-black text-[#5c3c26] uppercase tracking-wider flex items-center space-x-1.5">
-                  <Database className="w-3.5 h-3.5 text-[#96633b]" />
-                  <span>1. Cadangan & Pemulihan Database (Backup & Restore)</span>
-                </h4>
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="text-xs font-black text-[#5c3c26] uppercase tracking-wider flex items-center space-x-1.5">
+                    <Database className="w-3.5 h-3.5 text-[#96633b]" />
+                    <span>1. Cadangan & Pemulihan Database (Backup & Restore)</span>
+                  </h4>
+                  {isPersistentStorage !== null && (
+                    <span
+                      className={`inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                        isPersistentStorage
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                      }`}
+                    >
+                      <ShieldCheck className="w-3 h-3" />
+                      <span>
+                        {isPersistentStorage
+                          ? 'Storage Permanen PWA Aktif (Anti-Hapus)'
+                          : 'Storage Standar Browser'}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                {/* Auto-Backup ke Folder Tujuan Card */}
+                <div className="p-4 rounded-2xl bg-[#fdf8f2] border border-[#dfc5ad] shadow-xs space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div>
+                      <div className="flex items-center space-x-1.5 text-[#5c3c26] font-extrabold text-xs">
+                        <FolderOpen className="w-4 h-4 text-[#96633b]" />
+                        <h5>Backup Otomatis ke Folder Pilihan (PC / Flashdisk / Drive D:)</h5>
+                      </div>
+                      <p className="text-[11px] text-[#7a5d46] mt-0.5 leading-relaxed">
+                        Pilih folder tujuan sekali saja — aplikasi akan otomatis menyimpan file <b>TERBARU.json</b> & arsip harian tanpa pop-up.
+                      </p>
+                    </div>
+                    {folderBackupStatus?.hasFolder && (
+                      <span
+                        className={`px-2.5 py-1 rounded-full text-[10px] font-extrabold border whitespace-nowrap ${
+                          folderBackupStatus.permission === 'granted' && folderBackupStatus.config.enabled
+                            ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                            : folderBackupStatus.permission === 'prompt'
+                            ? 'bg-amber-100 text-amber-900 border-amber-300'
+                            : 'bg-stone-100 text-stone-700 border-stone-300'
+                        }`}
+                      >
+                        {folderBackupStatus.permission === 'granted' && folderBackupStatus.config.enabled
+                          ? `● Aktif · ${folderBackupStatus.folderName}`
+                          : folderBackupStatus.permission === 'prompt'
+                          ? `● Perlu Izin · ${folderBackupStatus.folderName}`
+                          : `● Nonaktif · ${folderBackupStatus.folderName}`}
+                      </span>
+                    )}
+                  </div>
+
+                  {!folderBackupStatus?.supported ? (
+                    <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                      Browser ini belum mendukung penulisan langsung ke folder lokal. Gunakan <b>Google Chrome</b> atau <b>Microsoft Edge</b> (mode PWA) untuk fitur Backup Otomatis ke Folder.
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handlePickBackupFolder}
+                          disabled={isFolderBackingUp}
+                          className="px-3.5 py-2 bg-[#7c4e2f] hover:bg-[#663e24] disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all"
+                        >
+                          <FolderOpen className="w-3.5 h-3.5" />
+                          <span>
+                            {folderBackupStatus?.hasFolder ? 'Ganti Folder Tujuan' : 'Pilih Folder Tujuan Backup'}
+                          </span>
+                        </button>
+
+                        {folderBackupStatus?.hasFolder && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={handleRunFolderBackupNow}
+                              disabled={isFolderBackingUp}
+                              className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-all"
+                            >
+                              <RefreshCw className={`w-3.5 h-3.5 ${isFolderBackingUp ? 'animate-spin' : ''}`} />
+                              <span>
+                                {isFolderBackingUp
+                                  ? 'Menyimpan...'
+                                  : folderBackupStatus.permission !== 'granted'
+                                  ? 'Aktifkan Izin & Backup Sekarang'
+                                  : 'Backup Sekarang ke Folder'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={handleClearBackupFolder}
+                              disabled={isFolderBackingUp}
+                              className="px-3 py-2 bg-white hover:bg-red-50 text-red-700 border border-red-200 rounded-xl text-xs font-bold transition-all"
+                            >
+                              Lepas Folder
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      {folderBackupStatus?.hasFolder && (
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1 border-t border-[#ebd9c7]">
+                          <label className="flex items-center space-x-2 text-[11px] font-bold text-[#4a3120] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={folderBackupStatus.config.enabled}
+                              onChange={(e) => handleUpdateAutoBackupConfig({ enabled: e.target.checked })}
+                              className="rounded border-[#c9a98d] text-[#7c4e2f] focus:ring-[#7c4e2f]"
+                            />
+                            <span>Backup Otomatis Berkala</span>
+                          </label>
+
+                          <label className="flex items-center space-x-2 text-[11px] font-bold text-[#4a3120] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={folderBackupStatus.config.backupAfterTransaction}
+                              onChange={(e) => handleUpdateAutoBackupConfig({ backupAfterTransaction: e.target.checked })}
+                              className="rounded border-[#c9a98d] text-[#7c4e2f] focus:ring-[#7c4e2f]"
+                            />
+                            <span>Auto-Backup Pasca Transaksi</span>
+                          </label>
+
+                          <div className="flex items-center justify-between sm:justify-end space-x-2">
+                            <span className="text-[11px] font-bold text-[#6c4f3a] flex items-center space-x-1">
+                              <Clock className="w-3 h-3" />
+                              <span>Interval:</span>
+                            </span>
+                            <select
+                              value={folderBackupStatus.config.intervalMinutes}
+                              onChange={(e) => handleUpdateAutoBackupConfig({ intervalMinutes: Number(e.target.value) })}
+                              className="px-2 py-1 text-[11px] font-bold bg-white border border-[#dfc5ad] rounded-lg text-[#332219]"
+                            >
+                              <option value={15}>15 Menit</option>
+                              <option value={30}>30 Menit</option>
+                              <option value={60}>1 Jam</option>
+                              <option value={120}>2 Jam</option>
+                            </select>
+                            <select
+                              value={folderBackupStatus.config.keepDailyCopies}
+                              onChange={(e) => handleUpdateAutoBackupConfig({ keepDailyCopies: Number(e.target.value) })}
+                              title="Simpan arsip harian"
+                              className="px-2 py-1 text-[11px] font-bold bg-white border border-[#dfc5ad] rounded-lg text-[#332219]"
+                            >
+                              <option value={7}>7 Hari</option>
+                              <option value={14}>14 Hari</option>
+                              <option value={30}>30 Hari</option>
+                            </select>
+                          </div>
+                        </div>
+                      )}
+
+                      {folderBackupStatus?.config.lastBackupAt && (
+                        <div className="text-[11px] text-[#6d4f39] bg-white/80 px-3 py-1.5 rounded-xl border border-[#ece0d3] flex flex-wrap items-center justify-between gap-1">
+                          <span>
+                            Backup terakhir:{' '}
+                            <b>
+                              {new Date(folderBackupStatus.config.lastBackupAt).toLocaleString('id-ID', {
+                                day: '2-digit',
+                                month: 'short',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </b>
+                          </span>
+                          <span className="font-mono text-[10px] text-[#8a6b53]">
+                            {folderBackupStatus.config.lastBackupFile}
+                            {folderBackupStatus.config.lastBackupSizeKb
+                              ? ` (${(folderBackupStatus.config.lastBackupSizeKb / 1024).toFixed(2)} MB)`
+                              : ''}
+                          </span>
+                        </div>
+                      )}
+
+                      {folderBackupStatus?.config.lastBackupError && (
+                        <div className="text-[11px] text-red-700 bg-red-50 px-3 py-1.5 rounded-xl border border-red-200">
+                          Catatan terakhir: {folderBackupStatus.config.lastBackupError}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   

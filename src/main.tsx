@@ -16,6 +16,15 @@ if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || wi
       .catch((err) => {
         console.warn('[PWA] Service Worker registration failed:', err);
       });
+
+    // Request Persistent Storage agar Chrome/Edge tidak pernah menghapus IndexedDB otomatis saat disk penuh
+    if (navigator.storage && typeof navigator.storage.persist === 'function') {
+      navigator.storage.persist()
+        .then((granted) => {
+          console.log('[PWA] Persistent Storage:', granted ? 'GRANTED (Anti-Evict Aktif)' : 'standard');
+        })
+        .catch(() => {});
+    }
   });
 }
 

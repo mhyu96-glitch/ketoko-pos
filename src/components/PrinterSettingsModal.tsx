@@ -25,7 +25,8 @@ import {
   ChevronDown,
   ChevronUp,
   Cpu,
-  Monitor
+  Monitor,
+  Download
 } from 'lucide-react';
 import {
   vfdDisplay,
@@ -71,6 +72,7 @@ export interface PrinterConfig {
   paperWidth: '58mm' | '80mm';
   printableWidthMm?: number;
   autoCut: boolean;
+  autoPrintReceipt?: boolean;
   headerText: string;
   footerText: string;
   receiptStyle: ReceiptStyle;
@@ -104,6 +106,7 @@ export const DEFAULT_CONFIG: PrinterConfig = {
   paperWidth: '58mm',
   printableWidthMm: 43.5,
   autoCut: true,
+  autoPrintReceipt: false,
   headerText: 'CV. TUMBUH MAKMUR AIR CONINDO\nJl. P Antasari No.106, Samarinda Ulu\nTelp: 0811 5121 215',
   footerText: 'Terima kasih atas kunjungan Anda!\nBarang yang dibeli tidak dapat ditukar kembali.',
   receiptStyle: 'modern',
@@ -1458,7 +1461,7 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
 
               {/* Panel Driver Printer Thermal Windows (POS-58 / POS-80 Spooler) */}
               {config.driverType === 'BROWSER' && (
-                <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2 animate-fadeIn">
+                <div className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2.5 animate-fadeIn">
                   <div className="flex items-center justify-between">
                     <div className="flex items-center space-x-2">
                       <div className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
@@ -1472,6 +1475,71 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
                   </div>
                   <p className="text-[10px] text-emerald-900/90 leading-relaxed">
                     ✅ Kompatibel penuh dengan semua printer kasir thermal di <b>Windows 10 / 11</b> (<b>POS-58</b>, <b>POS-80</b>, <b>Xprinter XP-58/XP-80</b>, <b>Epson TM-T82</b>, <b>VSC</b>, <b>Codeshop</b>, <b>Eppos</b>, <b>Iware</b>, <b>BellaV</b>) baik koneksi <b>USB</b>, <b>Bluetooth Windows</b>, maupun <b>LAN/Ethernet</b>. Mencetak struk presisi ukuran <b>{config.paperWidth}</b> (bukan halaman web).
+                  </p>
+
+                  {/* Auto-Print & Silent Print PWA Launcher (.bat) */}
+                  <div className="pt-2 border-t border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
+                    <label className="flex items-center space-x-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(config.autoPrintReceipt)}
+                        onChange={(e) => setConfig({ ...config, autoPrintReceipt: e.target.checked })}
+                        className="rounded border-emerald-400 text-emerald-700 focus:ring-emerald-600"
+                      />
+                      <span className="text-[11px] font-extrabold text-emerald-950">
+                        Cetak Struk Otomatis Setelah Bayar (1-Klik)
+                      </span>
+                    </label>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const activeId = (localStorage.getItem('ketoko_active_store_id') || 'store-01').trim();
+                        const slug = activeId.replace(/^store-/, '').replace(/[^a-z0-9_-]/gi, '') || 'pos';
+                        const isGenericHost = /(^localhost$|^127\.0\.0\.1$|\.tailcb5321\.ts\.net$)/i.test(window.location.hostname);
+                        const launchUrl = isGenericHost && slug !== '01'
+                          ? `${window.location.origin}/?store=${encodeURIComponent(slug)}`
+                          : `${window.location.origin}/`;
+                        const bat = [
+                          '@echo off',
+                          ':: Ketoko POS - Launcher PWA Offline & Cetak Langsung Tanpa Pop-up (--kiosk-printing)',
+                          `set "APP_URL=${launchUrl}"`,
+                          `set "DATA_DIR=%LOCALAPPDATA%\\KetokoPOS-PWA-${slug}"`,
+                          'if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" (',
+                          '  start "" "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" --app="%APP_URL%" --user-data-dir="%DATA_DIR%" --kiosk-printing --start-maximized',
+                          '  exit /b',
+                          ')',
+                          'if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" (',
+                          '  start "" "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" --app="%APP_URL%" --user-data-dir="%DATA_DIR%" --kiosk-printing --start-maximized',
+                          '  exit /b',
+                          ')',
+                          'if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" (',
+                          '  start "" "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" --app="%APP_URL%" --user-data-dir="%DATA_DIR%" --kiosk-printing --start-maximized',
+                          '  exit /b',
+                          ')',
+                          'if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" (',
+                          '  start "" "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" --app="%APP_URL%" --user-data-dir="%DATA_DIR%" --kiosk-printing --start-maximized',
+                          '  exit /b',
+                          ')',
+                          'echo Google Chrome / Microsoft Edge tidak ditemukan di komputer ini.',
+                          'pause',
+                        ].join('\r\n');
+                        const blob = new Blob([bat], { type: 'application/x-bat' });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = `Buka-Ketoko-${slug}-TanpaPopup.bat`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-emerald-800 hover:bg-emerald-900 text-white text-[11px] font-bold flex items-center space-x-1.5 shadow-xs transition-all"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Launcher PWA Tanpa Pop-up (.bat)</span>
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-emerald-900/80 leading-snug">
+                    💡 <b>Mode Tanpa Pop-up Windows:</b> Simpan file <code>.bat</code> ini di Desktop PC kasir & set printer thermal sebagai <b>Default Printer</b> Windows. Saat dibuka dari file ini, struk langsung tercetak tanpa dialog print & database offline terpisah aman dari riwayat Chrome biasa.
                   </p>
                 </div>
               )}

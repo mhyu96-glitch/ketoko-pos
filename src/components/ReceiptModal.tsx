@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { 
   X, 
   Printer, 
@@ -43,13 +43,37 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   const [printStatus, setPrintStatus] = useState<{ success: boolean; message: string } | null>(null);
   const [isPrinting, setIsPrinting] = useState(false);
   const [enrichedTrx, setEnrichedTrx] = useState<Transaction | null>(transaction);
+  const lastAutoPrintedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (isOpen && transaction) {
-      setConfig(loadActiveStorePrinterConfig());
+      const freshConfig = loadActiveStorePrinterConfig();
+      setConfig(freshConfig);
       setPrintStatus(null);
       setEnrichedTrx(transaction);
-      enrichTransactionMemberData(transaction).then(setEnrichedTrx).catch(() => {});
+      enrichTransactionMemberData(transaction)
+        .then((readyTrx) => {
+          setEnrichedTrx(readyTrx);
+          if (freshConfig.autoPrintReceipt && lastAutoPrintedIdRef.current !== readyTrx.id) {
+            lastAutoPrintedIdRef.current = readyTrx.id;
+            if (freshConfig.driverType === 'BROWSER') {
+              printThermalReceiptSpooler(readyTrx, freshConfig)
+                .then(setPrintStatus)
+                .catch(() => {});
+            } else if (freshConfig.driverType === 'USB' || freshConfig.driverType === 'SERIAL' || freshConfig.driverType === 'BLUETOOTH') {
+              const builder = new ESCPOSBuilder({ paperWidth: freshConfig.paperWidth === '58mm' ? 58 : 80 });
+              const rawBytes = builder.buildConfiguredReceipt(readyTrx, freshConfig);
+              const p =
+                freshConfig.driverType === 'USB'
+                  ? printToWebUSB(rawBytes, false, readyTrx, freshConfig)
+                  : freshConfig.driverType === 'SERIAL'
+                  ? printToWebSerial(rawBytes, freshConfig.baudRate || 9600)
+                  : printToWebBluetooth(rawBytes);
+              p.then(setPrintStatus).catch(() => {});
+            }
+          }
+        })
+        .catch(() => {});
     }
   }, [isOpen, transaction]);
 

@@ -1,5 +1,5 @@
 // Ketoko POS & Portal Karyawan - Offline-First Service Worker
-const CACHE_NAME = 'ketoko-pos-pwa-v45';
+const CACHE_NAME = 'ketoko-pos-pwa-v46';
 
 const STATIC_PRECACHE = [
   '/',
@@ -87,12 +87,17 @@ self.addEventListener('fetch', (event) => {
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const copy = networkResponse.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+            caches.open(CACHE_NAME).then((cache) => {
+              cache.put(req, copy.clone());
+              cache.put('/index.html', copy);
+            });
           }
           return networkResponse;
         })
         .catch(() => {
-          return caches.match('/index.html') || caches.match('/');
+          return caches.match(req)
+            .then((m) => m || caches.match('/index.html'))
+            .then((m) => m || caches.match('/'));
         })
     );
     return;
