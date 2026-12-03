@@ -270,10 +270,15 @@ async function seedEvsaGrosirIfNeeded(storeId: string): Promise<void> {
 
 /**
  * Auto-seed katalog master Toko Raffasya (24.746 produk hasil migrasi iPos 5)
- * ke IndexedDB lokal sambil menjaga pembaruan stok/harga lokal yang lebih baru.
+ * + 598 pembelian + 500 nota penjualan terakhir + 30 supplier.
+ * Menampilkan data ke UI seketika (< 1 detik) lalu menyimpan ke IndexedDB secara cepat
+ * agar layar tidak pernah kosong saat pertama kali dibuka.
  */
-async function seedRaffasyaIfNeeded(storeId: string): Promise<void> {
-  if (!storeId || (storeId !== 'store-raffasya' && getStoreClusterId(storeId) !== 'cluster-raffasya')) return;
+async function seedRaffasyaIfNeeded(
+  storeId: string,
+  onProductsReady?: (items: Product[]) => void
+): Promise<Product[] | null> {
+  if (!storeId || (storeId !== 'store-raffasya' && getStoreClusterId(storeId) !== 'cluster-raffasya')) return null;
   try {
     await db.users.bulkPut([
       { id: 'usr-000', username: 'superadmin', name: 'Master Superadmin (Developer)', role: 'SUPERADMIN', branch_id: 'RFS-01' },
@@ -282,22 +287,54 @@ async function seedRaffasyaIfNeeded(storeId: string): Promise<void> {
     ] as any);
   } catch {}
 
+  let readyProducts: Product[] | null = null;
   try {
     const RAFFASYA_SEED_VERSION = '2026-12-03-v1';
     const seedVerKey = `ketoko_raffasya_catalog_seed_${storeId}`;
-    const allExisting = await db.products.toArray();
-    const localProds = allExisting.filter((p: any) => p.store_id === storeId);
+    const trxSeedVerKey = `ketoko_raffasya_trx_seed_${storeId}`;
+
+    // 1. Seed cepat pembelian (598), penjualan terakhir (500), & supplier (30) DULU (< 200ms)
+    if (localStorage.getItem(trxSeedVerKey) !== RAFFASYA_SEED_VERSION) {
+      try {
+        const [purRes, trxRes, supRes] = await Promise.all([
+          fetch(`/data/raffasya_purchases.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/raffasya_transactions.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/raffasya_suppliers.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null)
+        ]);
+        if (purRes && purRes.ok) {
+          const purItems = await purRes.json();
+          if (Array.isArray(purItems) && purItems.length > 0) await db.purchases.bulkPut(purItems);
+        }
+        if (trxRes && trxRes.ok) {
+          const trxItems = await trxRes.json();
+          if (Array.isArray(trxItems) && trxItems.length > 0) await db.transactions.bulkPut(trxItems);
+        }
+        if (supRes && supRes.ok) {
+          const supItems = await supRes.json();
+          if (Array.isArray(supItems) && supItems.length > 0) await db.suppliers.bulkPut(supItems);
+        }
+        localStorage.setItem(trxSeedVerKey, RAFFASYA_SEED_VERSION);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ketoko_transactions_refreshed'));
+        }
+      } catch (e) {
+        console.warn('[Toko Raffasya] Seed riwayat penjualan/pembelian gagal:', e);
+      }
+    }
+
+    // 2. Cek katalog produk: hanya fetch jika belum lengkap
+    const localCount = await db.products.where('store_id').equals(storeId).count();
     const needsCatalogRefresh =
-      localProds.length < 20000 || localStorage.getItem(seedVerKey) !== RAFFASYA_SEED_VERSION;
+      localCount < 20000 || localStorage.getItem(seedVerKey) !== RAFFASYA_SEED_VERSION;
 
     if (needsCatalogRefresh) {
       const res = await fetch(`/data/raffasya_products.json?v=${RAFFASYA_SEED_VERSION}`);
       if (res.ok) {
         const seedItems = (await res.json()) as Product[];
+        const localProds = localCount > 0 ? await db.products.where('store_id').equals(storeId).toArray() : [];
         const localMap = new Map<string, Product>();
-        for (const lp of localProds) {
-          localMap.set(String(lp.id), lp);
-        }
+        for (const lp of localProds) localMap.set(String(lp.id), lp);
+
         const merged = seedItems.map((sp) => {
           const targetId = storeId === 'store-raffasya' ? String(sp.id) : `${storeId}-${sp.barcode || sp.id}`;
           const existing = localMap.get(targetId);
@@ -309,51 +346,28 @@ async function seedRaffasyaIfNeeded(storeId: string): Promise<void> {
           }
           return { ...sp, id: targetId, store_id: storeId };
         });
-        for (let i = 0; i < merged.length; i += 2000) {
-          await db.products.bulkPut(merged.slice(i, i + 2000));
-        }
-        localStorage.setItem(seedVerKey, RAFFASYA_SEED_VERSION);
-      }
-    }
 
-    // Seed offline pembelian (598 faktur), 500 nota penjualan terakhir, & 30 supplier hasil migrasi iPos 5
-    const trxSeedVerKey = `ketoko_raffasya_trx_seed_${storeId}`;
-    if (localStorage.getItem(trxSeedVerKey) !== RAFFASYA_SEED_VERSION) {
-      try {
-        const [purRes, trxRes, supRes] = await Promise.all([
-          fetch(`/data/raffasya_purchases.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null),
-          fetch(`/data/raffasya_transactions.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null),
-          fetch(`/data/raffasya_suppliers.json?v=${RAFFASYA_SEED_VERSION}`).catch(() => null)
-        ]);
-        if (purRes && purRes.ok) {
-          const purItems = await purRes.json();
-          if (Array.isArray(purItems) && purItems.length > 0) {
-            await db.purchases.bulkPut(purItems);
+        // Tampilkan seluruh 24.746 produk ke UI SEKETIKA (< 1 detik) tanpa menunggu write IndexedDB selesai!
+        readyProducts = merged;
+        onProductsReady?.(merged);
+
+        // Simpan ke IndexedDB dalam batch besar (5.000/batch) di latar belakang
+        void (async () => {
+          try {
+            for (let i = 0; i < merged.length; i += 5000) {
+              await db.products.bulkPut(merged.slice(i, i + 5000));
+            }
+            localStorage.setItem(seedVerKey, RAFFASYA_SEED_VERSION);
+          } catch (bgErr) {
+            console.warn('[Toko Raffasya] Background persist IndexedDB gagal:', bgErr);
           }
-        }
-        if (trxRes && trxRes.ok) {
-          const trxItems = await trxRes.json();
-          if (Array.isArray(trxItems) && trxItems.length > 0) {
-            await db.transactions.bulkPut(trxItems);
-          }
-        }
-        if (supRes && supRes.ok) {
-          const supItems = await supRes.json();
-          if (Array.isArray(supItems) && supItems.length > 0) {
-            await db.suppliers.bulkPut(supItems);
-          }
-        }
-        localStorage.setItem(trxSeedVerKey, RAFFASYA_SEED_VERSION);
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('ketoko_transactions_refreshed'));
-        }
-      } catch (e) {
-        console.warn('[Toko Raffasya] Seed riwayat penjualan/pembelian gagal:', e);
+        })();
       }
     }
   } catch (e) {
     console.warn('[Toko Raffasya] Seed produk lokal gagal:', e);
   }
+  return readyProducts;
 }
 
 export const App: React.FC = () => {
@@ -761,9 +775,15 @@ export const App: React.FC = () => {
       if (isCleanStore && activeStore !== 'store-01') {
         await seedKoperasiMslIfNeeded(activeStore);
         await seedEvsaGrosirIfNeeded(activeStore);
-        await seedRaffasyaIfNeeded(activeStore);
-        const storeProds = await db.products.toArray();
-        setProducts(sortProductsForDisplay(storeProds, activeStore));
+        const raffasyaReady = await seedRaffasyaIfNeeded(activeStore, (items) => {
+          setProducts(items);
+        });
+        if (raffasyaReady) {
+          setProducts(raffasyaReady);
+        } else {
+          const storeProds = await db.products.where('store_id').equals(activeStore).toArray();
+          setProducts(sortProductsForDisplay(storeProds, activeStore));
+        }
         setOverdueCount(0);
 
         // Bersihkan data pelanggan toko luar & member Koperasi yang bocor dari IndexedDB toko ini
@@ -787,12 +807,18 @@ export const App: React.FC = () => {
         } catch {}
 
         if (navigator.onLine) {
-          syncService.pullFromSupabase().then(async (res) => {
-            if (res && res.products) {
-              const fresh = await db.products.toArray();
-              setProducts(sortProductsForDisplay(fresh, activeStore));
-            }
-          }).catch(() => {});
+          // Jika katalog besar (seperti Raffasya 24.746 item) baru saja di-seed instan,
+          // cukup tarik delta ringan daripada mengunduh ulang 25 halaman penuh.
+          if (raffasyaReady) {
+            syncService.pullProductDeltas().catch(() => {});
+          } else {
+            syncService.pullFromSupabase().then(async (res) => {
+              if (res && res.products) {
+                const fresh = await db.products.where('store_id').equals(activeStore).toArray();
+                setProducts(sortProductsForDisplay(fresh, activeStore));
+              }
+            }).catch(() => {});
+          }
         }
         return;
       }
@@ -2678,9 +2704,13 @@ export const App: React.FC = () => {
     if (store.isClean || store.id !== 'store-01') {
       await seedKoperasiMslIfNeeded(store.id);
       await seedEvsaGrosirIfNeeded(store.id);
-      await seedRaffasyaIfNeeded(store.id);
-      const allProds = await db.products.toArray();
-      setProducts(sortProductsForDisplay(allProds, store.id));
+      const raffasyaReady = await seedRaffasyaIfNeeded(store.id, (items) => setProducts(items));
+      if (raffasyaReady) {
+        setProducts(raffasyaReady);
+      } else {
+        const allProds = await db.products.where('store_id').equals(store.id).toArray();
+        setProducts(sortProductsForDisplay(allProds, store.id));
+      }
       const storeTrxs = (await db.transactions.where('store_id').equals(store.id).toArray())
         .sort((a, b) => String(b.created_at || '').localeCompare(String(a.created_at || '')))
         .slice(0, 500);
