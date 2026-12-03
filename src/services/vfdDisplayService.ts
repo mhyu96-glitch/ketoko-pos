@@ -1,6 +1,7 @@
 import { resolveStoreFromCurrentHost } from './storeRegistry';
 
 export type VfdProtocol = 'CD5220' | 'ESCPOS' | 'PST';
+export type VfdMarqueeTarget = 'line2' | 'line1' | 'both';
 
 export interface VfdConfig {
   enabled: boolean;
@@ -8,6 +9,9 @@ export interface VfdConfig {
   baudRate: number;
   idleLine1: string;
   idleLine2: string;
+  marqueeEnabled?: boolean;
+  marqueeTarget?: VfdMarqueeTarget;
+  marqueeSpeedMs?: number;
   usbVendorId?: number;
   usbProductId?: number;
 }
@@ -32,6 +36,30 @@ export function formatVfdLine(text: string, align: 'left' | 'center' = 'left'): 
     return clean.padStart(clean.length + padLeft, ' ').padEnd(VFD_COLS, ' ');
   }
   return clean.padEnd(VFD_COLS, ' ');
+}
+
+/**
+ * Returns a single 20-char frame for either static centered text or smooth horizontal marquee.
+ * Shared between hardware VFD output and the Settings Neon Preview so both match 1:1.
+ */
+export function getVfdMarqueeFrame(text: string, step: number, shouldScroll: boolean): string {
+  const clean = sanitizeAscii(text);
+  if (!shouldScroll || !clean) {
+    return formatVfdLine(clean, 'center');
+  }
+  const gap = clean.length < VFD_COLS ? ' '.repeat(VFD_COLS - clean.length + 4) : '     ';
+  const track = clean + gap;
+  const len = track.length;
+  const offset = ((step % len) + len) % len;
+  const doubled = track + track;
+  return doubled.slice(offset, offset + VFD_COLS);
+}
+
+export function shouldScrollIdleLine(cfg: VfdConfig, line: 1 | 2): boolean {
+  if (!cfg.marqueeEnabled) return false;
+  const target = cfg.marqueeTarget || 'line2';
+  if (target === 'both') return true;
+  return line === 1 ? target === 'line1' : target === 'line2';
 }
 
 export function formatVfdRupiah(amount: number, withPrefix = true): string {
@@ -123,7 +151,10 @@ export function loadVfdConfig(): VfdConfig {
     protocol: 'CD5220',
     baudRate: 9600,
     idleLine1: defaults.line1,
-    idleLine2: defaults.line2
+    idleLine2: defaults.line2,
+    marqueeEnabled: false,
+    marqueeTarget: 'line2',
+    marqueeSpeedMs: 320
   };
   try {
     if (typeof localStorage === 'undefined') return base;
@@ -156,7 +187,18 @@ class VfdDisplayManager {
   private writeChain: Promise<void> = Promise.resolve();
   private holdUntil = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
+  private marqueeTimer: ReturnType<typeof setInterval> | null = null;
+  private marqueeStep = 0;
+  private marqueeWriting = false;
   private lastLines: [string, string] = ['', ''];
+
+  private stopMarquee(): void {
+    if (this.marqueeTimer) {
+      clearInterval(this.marqueeTimer);
+      this.marqueeTimer = null;
+    }
+    this.marqueeWriting = false;
+  }
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -173,6 +215,7 @@ class VfdDisplayManager {
       if ('serial' in navigator) {
         (navigator as any).serial.addEventListener?.('disconnect', (e: any) => {
           if (this.port && (e.target === this.port || e.port === this.port)) {
+            this.stopMarquee();
             this.port = null;
             this.openBaudRate = 0;
             window.dispatchEvent(new CustomEvent('ketoko_vfd_status_changed'));
@@ -279,11 +322,7 @@ class VfdDisplayManager {
       };
       saveVfdConfig(nextCfg);
 
-      await this.writeLines(
-        formatVfdLine(nextCfg.idleLine1, 'center'),
-        formatVfdLine(nextCfg.idleLine2, 'center'),
-        nextCfg.protocol
-      );
+      await this.showIdle(nextCfg);
 
       return {
         success: true,
@@ -301,6 +340,7 @@ class VfdDisplayManager {
   }
 
   public async disconnect(): Promise<void> {
+    this.stopMarquee();
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
@@ -354,13 +394,36 @@ class VfdDisplayManager {
   }
 
   public showIdle(customCfg?: Partial<VfdConfig>): Promise<boolean> {
-    const cfg = { ...loadVfdConfig(), ...(customCfg || {}) };
+    this.stopMarquee();
+    const cfg: VfdConfig = { ...loadVfdConfig(), ...(customCfg || {}) };
     if (!cfg.enabled && !customCfg) return Promise.resolve(false);
-    return this.writeLines(
-      formatVfdLine(cfg.idleLine1 || 'KETOKO POS', 'center'),
-      formatVfdLine(cfg.idleLine2 || 'SELAMAT DATANG', 'center'),
-      customCfg?.protocol
-    );
+
+    const rawLine1 = cfg.idleLine1 || 'KETOKO POS';
+    const rawLine2 = cfg.idleLine2 || 'SELAMAT DATANG';
+    const scroll1 = shouldScrollIdleLine(cfg, 1);
+    const scroll2 = shouldScrollIdleLine(cfg, 2);
+
+    this.marqueeStep = 0;
+    const initialL1 = getVfdMarqueeFrame(rawLine1, 0, scroll1);
+    const initialL2 = getVfdMarqueeFrame(rawLine2, 0, scroll2);
+    const firstWrite = this.writeLines(initialL1, initialL2, customCfg?.protocol);
+
+    if (scroll1 || scroll2) {
+      const intervalMs = Math.max(180, Math.min(800, Number(cfg.marqueeSpeedMs) || 320));
+      const protocol = customCfg?.protocol || cfg.protocol;
+      this.marqueeTimer = setInterval(() => {
+        if (this.marqueeWriting || !this.port?.writable) return;
+        this.marqueeStep += 1;
+        this.marqueeWriting = true;
+        const l1 = getVfdMarqueeFrame(rawLine1, this.marqueeStep, scroll1);
+        const l2 = getVfdMarqueeFrame(rawLine2, this.marqueeStep, scroll2);
+        void this.writeLines(l1, l2, protocol).finally(() => {
+          this.marqueeWriting = false;
+        });
+      }, intervalMs);
+    }
+
+    return firstWrite;
   }
 
   public showCart(
@@ -377,7 +440,8 @@ class VfdDisplayManager {
       return;
     }
 
-    // New scan cancels post-payment hold immediately
+    // New scan cancels marquee & post-payment hold immediately so item + TOTAL stay crystal clear
+    this.stopMarquee();
     this.holdUntil = 0;
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
@@ -393,6 +457,8 @@ class VfdDisplayManager {
   public showPaymentPreview(grandTotal: number, cashGiven: number, method: string): void {
     const cfg = loadVfdConfig();
     if (!cfg.enabled) return;
+
+    this.stopMarquee();
 
     if (method === 'CASH' && cashGiven >= grandTotal && grandTotal > 0) {
       const change = Math.max(0, cashGiven - grandTotal);
@@ -412,6 +478,7 @@ class VfdDisplayManager {
     const cfg = loadVfdConfig();
     if (!cfg.enabled) return;
 
+    this.stopMarquee();
     this.holdUntil = Date.now() + 8000;
     if (this.idleTimer) clearTimeout(this.idleTimer);
 
@@ -433,6 +500,7 @@ class VfdDisplayManager {
   }
 
   public async runTestSequence(cfgOverride?: Partial<VfdConfig>): Promise<{ success: boolean; message: string }> {
+    this.stopMarquee();
     const cfg = { ...loadVfdConfig(), ...(cfgOverride || {}) };
     if (!this.port || !this.port.writable) {
       const conn = await this.connectInteractive(cfg);
@@ -452,17 +520,14 @@ class VfdDisplayManager {
       return { success: false, message: 'Gagal mengirim data ke Layar VFD. Periksa sambungan kabel USB.' };
     }
 
-    setTimeout(() => {
-      void this.writeLines(
-        formatVfdLine(cfg.idleLine1 || 'KETOKO POS', 'center'),
-        formatVfdLine(cfg.idleLine2 || 'SELAMAT DATANG', 'center'),
-        cfg.protocol
-      );
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      void this.showIdle(cfg);
     }, 2800);
 
     return {
       success: true,
-      message: `Tes berhasil dikirim ke VFD (${cfg.protocol}, ${cfg.baudRate} bps)! Menampilkan contoh scan lalu kembali ke teks standby.`
+      message: `Tes berhasil dikirim ke VFD (${cfg.protocol}, ${cfg.baudRate} bps)! Menampilkan contoh scan lalu kembali ke teks standby${cfg.marqueeEnabled ? ' (Running Text aktif)' : ''}.`
     };
   }
 }

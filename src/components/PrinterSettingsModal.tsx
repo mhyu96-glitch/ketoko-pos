@@ -33,8 +33,11 @@ import {
   saveVfdConfig,
   formatVfdLine,
   formatVfdKeyVal,
+  getVfdMarqueeFrame,
+  shouldScrollIdleLine,
   getDefaultVfdIdleLines,
   type VfdConfig,
+  type VfdMarqueeTarget,
   type VfdProtocol
 } from '../services/vfdDisplayService';
 import { 
@@ -277,6 +280,7 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
   const [vfdConfig, setVfdConfig] = useState<VfdConfig>(() => loadVfdConfig());
   const [vfdStatus, setVfdStatus] = useState(() => vfdDisplay.getStatus());
   const [vfdPreviewMode, setVfdPreviewMode] = useState<'IDLE' | 'SCAN' | 'PAY'>('IDLE');
+  const [vfdMarqueeStep, setVfdMarqueeStep] = useState(0);
   const [isConnectingVfd, setIsConnectingVfd] = useState(false);
 
   useEffect(() => {
@@ -299,6 +303,18 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
     window.addEventListener('ketoko_vfd_status_changed', syncVfdStatus);
     return () => window.removeEventListener('ketoko_vfd_status_changed', syncVfdStatus);
   }, []);
+
+  useEffect(() => {
+    if (!isOpen || activeHardwareTab !== 'VFD' || vfdPreviewMode !== 'IDLE' || !vfdConfig.marqueeEnabled) {
+      setVfdMarqueeStep(0);
+      return;
+    }
+    const speed = Math.max(180, Math.min(800, Number(vfdConfig.marqueeSpeedMs) || 320));
+    const timer = window.setInterval(() => {
+      setVfdMarqueeStep((prev) => prev + 1);
+    }, speed);
+    return () => window.clearInterval(timer);
+  }, [isOpen, activeHardwareTab, vfdPreviewMode, vfdConfig.marqueeEnabled, vfdConfig.marqueeSpeedMs, vfdConfig.marqueeTarget]);
 
   if (!isOpen) return null;
 
@@ -787,56 +803,171 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
                   </div>
                 </div>
 
-                {/* 3. Teks Sambutan Standby (2 x 20 Karakter) */}
+                {/* 3. Teks Sambutan Standby & Running Text (2 x 20 Karakter) */}
                 <div className="p-4 rounded-2xl bg-white border border-[#e4d5c7] shadow-xs space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-[#332219] font-bold text-xs flex items-center space-x-1.5">
                       <Store className="w-4 h-4 text-[#7c4e2f]" />
-                      <span>Teks Sambutan Saat Kasir Standby (Maks 20 Huruf / Baris)</span>
+                      <span>Teks Sambutan Saat Kasir Standby</span>
                     </label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const def = getDefaultVfdIdleLines();
-                        setVfdConfig({ ...vfdConfig, idleLine1: def.line1, idleLine2: def.line2 });
-                      }}
-                      className="text-[10px] font-bold text-[#7c4e2f] hover:underline"
-                    >
-                      Reset Nama Toko
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <div className="flex justify-between text-[10px] font-bold text-stone-700 mb-1">
-                        <span>Baris Atas (Baris 1):</span>
-                        <span className="font-mono text-stone-500">{(vfdConfig.idleLine1 || '').length}/20</span>
-                      </div>
-                      <input
-                        type="text"
-                        maxLength={20}
-                        value={vfdConfig.idleLine1}
-                        onChange={(e) => setVfdConfig({ ...vfdConfig, idleLine1: e.target.value.toUpperCase() })}
-                        placeholder="TOKO EVSA GROSIR"
-                        className="w-full px-3 py-2 bg-[#fdfaf7] text-[#332219] rounded-xl border border-[#ddc3aa] text-xs font-mono font-bold uppercase focus:bg-white focus:border-[#7c4e2f]"
-                      />
-                    </div>
-
-                    <div>
-                      <div className="flex justify-between text-[10px] font-bold text-stone-700 mb-1">
-                        <span>Baris Bawah (Baris 2):</span>
-                        <span className="font-mono text-stone-500">{(vfdConfig.idleLine2 || '').length}/20</span>
-                      </div>
-                      <input
-                        type="text"
-                        maxLength={20}
-                        value={vfdConfig.idleLine2}
-                        onChange={(e) => setVfdConfig({ ...vfdConfig, idleLine2: e.target.value.toUpperCase() })}
-                        placeholder="SELAMAT DATANG"
-                        className="w-full px-3 py-2 bg-[#fdfaf7] text-[#332219] rounded-xl border border-[#ddc3aa] text-xs font-mono font-bold uppercase focus:bg-white focus:border-[#7c4e2f]"
-                      />
+                    <div className="flex items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextEnabled = !vfdConfig.marqueeEnabled;
+                          const next: VfdConfig = {
+                            ...vfdConfig,
+                            marqueeEnabled: nextEnabled,
+                            marqueeTarget: vfdConfig.marqueeTarget || 'line2',
+                            marqueeSpeedMs: vfdConfig.marqueeSpeedMs || 320
+                          };
+                          setVfdConfig(next);
+                          setVfdPreviewMode('IDLE');
+                        }}
+                        className={`px-2.5 py-1 rounded-lg text-[10.5px] font-extrabold border transition-all ${
+                          vfdConfig.marqueeEnabled
+                            ? 'bg-cyan-50 text-cyan-900 border-cyan-400 shadow-2xs'
+                            : 'bg-stone-100 text-stone-600 border-stone-300 hover:bg-stone-200/70'
+                        }`}
+                      >
+                        {vfdConfig.marqueeEnabled ? '✓ Running Text Standby Aktif' : 'Running Text: Nonaktif (Diam)'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const def = getDefaultVfdIdleLines();
+                          setVfdConfig({ ...vfdConfig, idleLine1: def.line1, idleLine2: def.line2 });
+                        }}
+                        className="text-[10px] font-bold text-[#7c4e2f] hover:underline"
+                      >
+                        Reset Nama Toko
+                      </button>
                     </div>
                   </div>
+
+                  {vfdConfig.marqueeEnabled && (
+                    <div className="p-3 rounded-xl bg-[#fcf5ed] border border-[#e4d5c7] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-[#332219]">Baris Berjalan:</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {(
+                            [
+                              { id: 'line2', label: 'Baris 2 Saja (Rekomendasi)' },
+                              { id: 'line1', label: 'Baris 1 Saja' },
+                              { id: 'both', label: 'Kedua Baris' }
+                            ] as Array<{ id: VfdMarqueeTarget; label: string }>
+                          ).map((opt) => (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => setVfdConfig({ ...vfdConfig, marqueeTarget: opt.id })}
+                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border transition-all ${
+                                (vfdConfig.marqueeTarget || 'line2') === opt.id
+                                  ? 'bg-[#7c4e2f] text-white border-[#5c3c26]'
+                                  : 'bg-white text-[#543c2e] border-[#dfcebe] hover:bg-[#faebd7]'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#ebd9c7]">
+                        <span className="text-[11px] font-bold text-[#332219]">Kecepatan Geser:</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[
+                            { ms: 480, label: 'Pelan' },
+                            { ms: 320, label: 'Sedang (Default)' },
+                            { ms: 210, label: 'Cepat' }
+                          ].map((spd) => (
+                            <button
+                              key={spd.ms}
+                              type="button"
+                              onClick={() => setVfdConfig({ ...vfdConfig, marqueeSpeedMs: spd.ms })}
+                              className={`px-2.5 py-1 rounded-lg text-[10.5px] font-bold border transition-all ${
+                                (vfdConfig.marqueeSpeedMs || 320) === spd.ms
+                                  ? 'bg-slate-900 text-cyan-300 border-slate-900'
+                                  : 'bg-white text-[#543c2e] border-[#dfcebe] hover:bg-[#faebd7]'
+                              }`}
+                            >
+                              {spd.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <p className="text-[10px] text-[#6d4c34] leading-relaxed">
+                        💡 Teks hanya berjalan saat kasir <b>Standby</b>. Begitu kasir <b>Scan Barang</b> atau <b>Bayar / Kembalian</b>, layar otomatis diam agar nominal Rupiah langsung jelas dibaca pembeli.
+                      </p>
+                    </div>
+                  )}
+
+                  {(() => {
+                    const scroll1 = shouldScrollIdleLine(vfdConfig, 1);
+                    const scroll2 = shouldScrollIdleLine(vfdConfig, 2);
+                    const max1 = scroll1 ? 80 : 20;
+                    const max2 = scroll2 ? 80 : 20;
+                    return (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        <div>
+                          <div className="flex justify-between text-[10px] font-bold text-stone-700 mb-1">
+                            <span>Baris Atas (Baris 1) {scroll1 ? '• Berjalan' : '• Diam'}:</span>
+                            <span className="font-mono text-stone-500">
+                              {(vfdConfig.idleLine1 || '').length}/{max1}
+                            </span>
+                          </div>
+                          <input
+                            type="text"
+                            maxLength={max1}
+                            value={vfdConfig.idleLine1}
+                            onChange={(e) =>
+                              setVfdConfig({ ...vfdConfig, idleLine1: e.target.value.toUpperCase() })
+                            }
+                            placeholder="TOKO EVSA GROSIR"
+                            className="w-full px-3 py-2 bg-[#fdfaf7] text-[#332219] rounded-xl border border-[#ddc3aa] text-xs font-mono font-bold uppercase focus:bg-white focus:border-[#7c4e2f]"
+                          />
+                        </div>
+
+                        <div>
+                          <div className="flex justify-between text-[10px] font-bold text-stone-700 mb-1">
+                            <span>Baris Bawah (Baris 2) {scroll2 ? '• Berjalan' : '• Diam'}:</span>
+                            <span className="font-mono text-stone-500">
+                              {(vfdConfig.idleLine2 || '').length}/{max2}
+                            </span>
+                          </div>
+                          <input
+                            type="text"
+                            maxLength={max2}
+                            value={vfdConfig.idleLine2}
+                            onChange={(e) =>
+                              setVfdConfig({ ...vfdConfig, idleLine2: e.target.value.toUpperCase() })
+                            }
+                            placeholder={
+                              scroll2
+                                ? 'SELAMAT DATANG - TERIMA KASIH SUDAH BERBELANJA'
+                                : 'SELAMAT DATANG'
+                            }
+                            className="w-full px-3 py-2 bg-[#fdfaf7] text-[#332219] rounded-xl border border-[#ddc3aa] text-xs font-mono font-bold uppercase focus:bg-white focus:border-[#7c4e2f]"
+                          />
+                          {scroll2 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setVfdConfig({
+                                  ...vfdConfig,
+                                  idleLine2: 'SELAMAT DATANG - HARGA GROSIR MURAH SETIAP HARI'
+                                })
+                              }
+                              className="mt-1 text-[10px] font-bold text-cyan-700 hover:underline"
+                            >
+                              ✨ Isi contoh teks berjalan panjang
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             ) : activeHardwareTab === 'DOT_MATRIX' ? (
@@ -1793,13 +1924,21 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
                       ? formatVfdLine('2x Aqua 600ml', 'left')
                       : vfdPreviewMode === 'PAY'
                       ? formatVfdKeyVal('BAYAR:', 200000)
-                      : formatVfdLine(vfdConfig.idleLine1 || 'KETOKO POS', 'center');
+                      : getVfdMarqueeFrame(
+                          vfdConfig.idleLine1 || 'KETOKO POS',
+                          vfdMarqueeStep,
+                          shouldScrollIdleLine(vfdConfig, 1)
+                        );
                   const previewLine2 =
                     vfdPreviewMode === 'SCAN'
                       ? formatVfdKeyVal('TOTAL:', 7000)
                       : vfdPreviewMode === 'PAY'
                       ? formatVfdKeyVal('KEMBALI:', 17500)
-                      : formatVfdLine(vfdConfig.idleLine2 || 'SELAMAT DATANG', 'center');
+                      : getVfdMarqueeFrame(
+                          vfdConfig.idleLine2 || 'SELAMAT DATANG',
+                          vfdMarqueeStep,
+                          shouldScrollIdleLine(vfdConfig, 2)
+                        );
 
                   return (
                     <div className="w-full bg-gradient-to-b from-slate-200 to-slate-300 p-5 rounded-3xl border border-slate-300 flex flex-col items-center justify-center shadow-inner">
@@ -1842,9 +1981,12 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
 
                 <div className="p-3.5 rounded-2xl bg-white border border-[#e4d5c7] text-[11px] text-stone-600 space-y-1.5">
                   <div className="font-black text-[#332219]">Alur Otomatis di Meja Kasir:</div>
-                  <div>1. <b>Standby:</b> Menampilkan nama toko & ucapan selamat datang.</div>
-                  <div>2. <b>Scan Barang:</b> Baris atas menampilkan nama & qty item terakhir, baris bawah menampilkan <b>TOTAL</b> belanja berjalan.</div>
-                  <div>3. <b>Bayar & Kembalian:</b> Menampilkan nominal uang diterima & <b>KEMBALI</b> selama 8 detik sebelum kembali standby.</div>
+                  <div>
+                    1. <b>Standby:</b> Menampilkan nama toko & ucapan selamat datang
+                    {vfdConfig.marqueeEnabled ? ' (Running Text berjalan otomatis tanpa kedip).' : '.'}
+                  </div>
+                  <div>2. <b>Scan Barang:</b> Teks otomatis berhenti (diam); baris atas menampilkan nama & qty item terakhir, baris bawah menampilkan <b>TOTAL</b> belanja berjalan.</div>
+                  <div>3. <b>Bayar & Kembalian:</b> Menampilkan nominal uang diterima & <b>KEMBALI</b> diam selama 8 detik sebelum kembali standby.</div>
                 </div>
               </div>
             ) : activeHardwareTab === 'DOT_MATRIX' ? (
