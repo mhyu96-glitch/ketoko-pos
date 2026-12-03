@@ -1985,7 +1985,7 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
                     1. <b>Standby:</b> Menampilkan nama toko & ucapan selamat datang
                     {vfdConfig.marqueeEnabled ? ' (Running Text berjalan otomatis tanpa kedip).' : '.'}
                   </div>
-                  <div>2. <b>Scan Barang:</b> Teks otomatis berhenti (diam); baris atas menampilkan nama & qty item terakhir, baris bawah menampilkan <b>TOTAL</b> belanja berjalan.</div>
+                  <div>2. <b>Scan Barang:</b> Baris atas menampilkan nama & qty item terakhir (rata tengah; jika lebih dari 20 huruf otomatis bergeser halus agar tidak terpotong), baris bawah menampilkan <b>TOTAL</b> diam & jelas.</div>
                   <div>3. <b>Bayar & Kembalian:</b> Menampilkan nominal uang diterima & <b>KEMBALI</b> diam selama 8 detik sebelum kembali standby.</div>
                 </div>
               </div>

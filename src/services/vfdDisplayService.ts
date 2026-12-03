@@ -462,9 +462,35 @@ class VfdDisplayManager {
     }
 
     const focus = activeItem || items[0];
-    const itemLine = formatVfdLine(`${focus.qty}x ${focus.product_name}`, 'center');
+    const rawItemText = sanitizeAscii(`${focus.qty}x ${focus.product_name}`);
     const totalLine = formatVfdKeyVal('TOTAL:', grandTotal);
-    void this.writeLines(itemLine, totalLine);
+
+    if (rawItemText.length <= VFD_COLS) {
+      const itemLine = formatVfdLine(rawItemText, 'center');
+      void this.writeLines(itemLine, totalLine);
+      return;
+    }
+
+    // Long product name (>20 chars): show the beginning briefly, then smoothly scroll Line 1
+    // while keeping Line 2 (TOTAL Rupiah) 100% static so the price is always crystal clear!
+    const firstFrame = rawItemText.slice(0, VFD_COLS);
+    void this.writeLines(firstFrame, totalLine);
+
+    const intervalMs = Math.max(180, Math.min(800, Number(cfg.marqueeSpeedMs) || 300));
+    const protocol = cfg.protocol;
+    let ticks = 0;
+    const initialPauseTicks = 3; // ~0.9s pause at start before scrolling
+    this.marqueeTimer = setInterval(() => {
+      if (this.marqueeWriting || !this.port?.writable) return;
+      ticks += 1;
+      if (ticks <= initialPauseTicks) return;
+      const scrollStep = ticks - initialPauseTicks;
+      this.marqueeWriting = true;
+      const line1 = getVfdMarqueeFrame(rawItemText, scrollStep, true);
+      void this.writeLines(line1, totalLine, protocol).finally(() => {
+        this.marqueeWriting = false;
+      });
+    }, intervalMs);
   }
 
   public showPaymentPreview(grandTotal: number, cashGiven: number, method: string): void {
