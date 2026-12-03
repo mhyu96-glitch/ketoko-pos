@@ -93,17 +93,18 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         return;
       }
 
-      // 2. Akun Owner Toko (suciawati / admin / ownerName / evsa)
+      // 2. Akun Owner Toko (suciawati / admin / ownerName / evsa / raffasya)
       const isOwnerLogin = 
         cleanUser.toLowerCase() === 'admin' ||
         cleanUser.toLowerCase() === 'suciawati' ||
         cleanUser.toLowerCase() === 'evsa' ||
         cleanUser.toLowerCase() === 'evsagrosir' ||
+        cleanUser.toLowerCase() === 'raffasya' ||
         Boolean(currentStore.ownerName && cleanUser.toLowerCase() === currentStore.ownerName.toLowerCase().split(' ')[0]) ||
         Boolean(currentStore.ownerName && cleanUser.toLowerCase() === currentStore.ownerName.toLowerCase());
 
       if (isOwnerLogin) {
-        const validAdminPass = ['admin123', '123456', 'suciawati123', 'tumbuhmakmur', 'admin', '5858', 'borneoetam', 'evsagrosir', 'evsa123', 'evsa'];
+        const validAdminPass = ['admin123', '123456', 'suciawati123', 'tumbuhmakmur', 'admin', '5858', 'borneoetam', 'evsagrosir', 'evsa123', 'evsa', 'raffasya', 'raffasya123'];
         let matched = validAdminPass.includes(cleanPass.toLowerCase());
 
         const existingInDb = await db.users.where('username').equalsIgnoreCase(cleanUser).first();
@@ -129,7 +130,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
       // 3. Akun Kasir (noor / kasir)
       if (cleanUser.toLowerCase() === 'noor' || cleanUser.toLowerCase() === 'kasir') {
-        const validKasirPass = ['kasir123', '123456', 'noor123', 'kasir', '5858', 'borneoetam', 'evsagrosir', 'evsa123', 'evsa'];
+        const validKasirPass = ['kasir123', '123456', 'noor123', 'kasir', '5858', 'borneoetam', 'evsagrosir', 'evsa123', 'evsa', 'raffasya', 'raffasya123'];
         let matched = validKasirPass.includes(cleanPass.toLowerCase());
 
         const existingInDb = await db.users.where('username').equalsIgnoreCase(cleanUser).first();

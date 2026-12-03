@@ -592,8 +592,24 @@
   </footer>
 
   <script>
-    const SUPABASE_URL = 'https://quhjgsoqjcumckoshjtv.supabase.co';
-    const SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF1aGpnc29xamN1bWNrb3NoanR2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAyMDE0MTQsImV4cCI6MjEwNTc3NzQxNH0.fh79f6QFSdBA3QD8f7vFZ7P1z29ilPeFq_htxy_OKgM';
+    const _host = (window.location.hostname || '').toLowerCase();
+    const _isHomeLab =
+      _host === '100.76.165.88' ||
+      _host === 'localhost' ||
+      _host === '127.0.0.1' ||
+      _host.startsWith('192.168.') ||
+      _host.startsWith('10.') ||
+      _host.startsWith('172.') ||
+      _host === 'home-lab-server.tailcb5321.ts.net' ||
+      _host.endsWith('.tailcb5321.ts.net');
+    const SUPABASE_URL = _isHomeLab
+      ? (window.location.protocol === 'https:'
+          ? `${window.location.protocol}//${window.location.host}/koperasi`
+          : 'http://100.76.165.88:3007')
+      : 'https://quhjgsoqjcumckoshjtv.supabase.co';
+    const SUPABASE_KEY = _isHomeLab
+      ? 'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ'
+      : 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InF1aGpnc29xamN1bWNrb3NoanR2Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTAyMDE0MTQsImV4cCI6MjEwNTc3NzQxNH0.fh79f6QFSdBA3QD8f7vFZ7P1z29ilPeFq_htxy_OKgM';
     const MAX_ALLOWANCE = 2000000;
 
     let currentEmployeeData = null;

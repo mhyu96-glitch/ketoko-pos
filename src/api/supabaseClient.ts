@@ -34,19 +34,31 @@ export const TUMBUHMAKMUR_SUPABASE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.e
 // 'ketoko_use_cloud_backup' = '1'). (Kunci anon JWT memang tertulis di kode,
 // sama seperti kunci cloud di atas.)
 export const TUMBUHMAKMUR_HOMELAB_URL = 'http://100.76.165.88:3006';
+export const KOPERASI_HOMELAB_URL = 'http://100.76.165.88:3007';
 export const TUMBUHMAKMUR_HOMELAB_KEY = 'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ';
 
-// Cluster home lab Koperasi MSL - Postgres + PostgREST di server rumah
-// (http://100.76.165.88:3007, hanya bisa dijangkau lewat Tailscale). Dipakai
-// otomatis untuk store-koperasimsl dan store-koperasimsl-cabang sebagai
-// database utama. Kunci anon JWT sama dengan Tumbuh Makmur karena memakai
-// JWT_SECRET yang sama di server (jadi tidak perlu JWT baru).
-// PENTING: Koperasi memakai aplikasi HTTP http://100.76.165.88:8080 (bukan
-// HTTPS :9443), karena proxy HTTPS :9443 hanya meneruskan /rest/v1/ ke
-// gateway Tumbuh Makmur (:3006), bukan ke gateway Koperasi (:3007) — dari
-// halaman HTTPS, API HTTP :3007 akan diblokir mixed content.
-export const KOPERASI_HOMELAB_URL = 'http://100.76.165.88:3007';
-export const KOPERASI_HOMELAB_KEY = TUMBUHMAKMUR_HOMELAB_KEY;
+/**
+ * Menandai apakah URL endpoint adalah server Home Lab / lokal (Postgres + PostgREST,
+ * 0 biaya egress, tanpa Supabase Realtime WebSocket).
+ */
+export function isHomeLabEndpoint(url?: string | null): boolean {
+  if (!url) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return (
+      host === '100.76.165.88' ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.startsWith('192.168.') ||
+      host.startsWith('10.') ||
+      host.startsWith('172.') ||
+      host === 'home-lab-server.tailcb5321.ts.net' ||
+      host.endsWith('.tailcb5321.ts.net')
+    );
+  } catch {
+    return false;
+  }
+}
 
 const clientCache = new Map<string, SupabaseClient>();
 
@@ -120,23 +132,78 @@ export function getTumbuhMakmurHomeLabCluster(): SupabaseCluster {
 }
 
 /**
- * Mengambil definisi cluster home lab Koperasi MSL (Postgres + PostgREST
- * di server rumah, gateway :3007). Dipakai otomatis untuk
- * store-koperasimsl dan store-koperasimsl-cabang sebagai database utama.
- * Berbeda dengan Tumbuh Makmur, URL di sini SELALU HTTP :3007 dan tidak
- * memakai origin halaman — karena proxy HTTPS :9443 hanya meneruskan ke
- * gateway Tumbuh Makmur (:3006). Koperasi dibuka dari aplikasi HTTP
- * :8080 supaya tidak kena mixed content.
+ * Cluster Home Lab KHUSUS Koperasi PT. MSL (database Postgres fisik terpisah di port :3007 / prefix /koperasi).
+ * Menjamin 1.601 karyawan, kuota saldo, dan PIN Koperasi tidak pernah tercampur ke Tumbuh Makmur maupun Evsa Grosir.
  */
 export function getKoperasiHomeLabCluster(): SupabaseCluster {
+  let url = KOPERASI_HOMELAB_URL;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (
+      window.location.protocol === 'https:' &&
+      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net'))
+    ) {
+      url = `${window.location.protocol}//${window.location.host}/koperasi`;
+    }
+  }
   return {
     id: 'cluster-koperasi-homelab',
-    name: 'Home Lab Koperasi MSL (Utama)',
-    url: KOPERASI_HOMELAB_URL,
-    anonKey: KOPERASI_HOMELAB_KEY,
+    name: 'Home Lab Koperasi PT. MSL (DB Terpisah)',
+    url,
+    anonKey: TUMBUHMAKMUR_HOMELAB_KEY,
     isDefault: false,
     maxStores: 5,
-    notes: 'Database utama di server rumah (Postgres + PostgREST via Tailscale); dipakai dari aplikasi HTTP :8080'
+    notes: 'Database Postgres fisik khusus Koperasi PT. MSL (ketoko-postgres-koperasi :3007)'
+  };
+}
+
+/**
+ * Cluster Home Lab Toko Evsa Grosir (terisolasi ketat lewat store_id = store-evsagrosir).
+ */
+export function getEvsaHomeLabCluster(): SupabaseCluster {
+  let url = TUMBUHMAKMUR_HOMELAB_URL;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (
+      window.location.protocol === 'https:' &&
+      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net'))
+    ) {
+      url = `${window.location.protocol}//${window.location.host}`;
+    }
+  }
+  return {
+    id: 'cluster-evsagrosir-homelab',
+    name: 'Home Lab Toko Evsa Grosir (Utama)',
+    url,
+    anonKey: TUMBUHMAKMUR_HOMELAB_KEY,
+    isDefault: false,
+    maxStores: 5,
+    notes: 'Database Home Lab khusus Toko Evsa Grosir (store_id = store-evsagrosir)'
+  };
+}
+
+/**
+ * Cluster Home Lab Toko Raffasya (terisolasi ketat lewat store_id = store-raffasya).
+ */
+export function getRaffasyaHomeLabCluster(): SupabaseCluster {
+  let url = TUMBUHMAKMUR_HOMELAB_URL;
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname;
+    if (
+      window.location.protocol === 'https:' &&
+      (host === 'home-lab-server.tailcb5321.ts.net' || host.endsWith('.tailcb5321.ts.net'))
+    ) {
+      url = `${window.location.protocol}//${window.location.host}`;
+    }
+  }
+  return {
+    id: 'cluster-raffasya-homelab',
+    name: 'Home Lab Toko Raffasya (Utama)',
+    url,
+    anonKey: TUMBUHMAKMUR_HOMELAB_KEY,
+    isDefault: false,
+    maxStores: 5,
+    notes: 'Database Home Lab khusus Toko Raffasya (store_id = store-raffasya)'
   };
 }
 
@@ -144,8 +211,16 @@ export function getKoperasiHomeLabCluster(): SupabaseCluster {
  * Mengambil daftar seluruh cluster Supabase yang terdaftar
  */
 export function getSupabaseClusters(): SupabaseCluster[] {
+  const builtin = [
+    getDefaultCluster(),
+    getTumbuhMakmurCluster(),
+    getTumbuhMakmurHomeLabCluster(),
+    getKoperasiHomeLabCluster(),
+    getEvsaHomeLabCluster(),
+    getRaffasyaHomeLabCluster()
+  ];
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') {
-    return [getDefaultCluster(), getTumbuhMakmurCluster(), getTumbuhMakmurHomeLabCluster(), getKoperasiHomeLabCluster()];
+    return builtin;
   }
   try {
     const raw = localStorage.getItem('ketoko_supabase_clusters');
@@ -156,9 +231,8 @@ export function getSupabaseClusters(): SupabaseCluster[] {
       }
     }
   } catch {}
-  const defaultList = [getDefaultCluster(), getTumbuhMakmurCluster(), getTumbuhMakmurHomeLabCluster(), getKoperasiHomeLabCluster()];
-  localStorage.setItem('ketoko_supabase_clusters', JSON.stringify(defaultList));
-  return defaultList;
+  localStorage.setItem('ketoko_supabase_clusters', JSON.stringify(builtin));
+  return builtin;
 }
 
 /**
@@ -199,8 +273,99 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
   const isBrowser = typeof window !== 'undefined' && typeof localStorage !== 'undefined';
   
   if (isBrowser) {
-    // 1. Cek apakah ada profil toko aktif dengan kredensial custom
+    // 0. Prioritas #1 saat dibuka langsung dari server Home Lab
+    // (https://home-lab-server.tailcb5321.ts.net:9443 atau IP 100.76.165.88):
+    // arahkan masing-masing toko ke database Home Lab yang tepat agar cache
+    // localStorage lama tidak pernah memecah transaksi/stok ke Supabase:
+    // - Koperasi PT. MSL (Utama & Mill) -> DB Postgres fisik terpisah (:3007 / /koperasi)
+    // - Toko Evsa Grosir               -> Home Lab (:3006 / :9443, store_id = store-evsagrosir)
+    // - CV. Tumbuh Makmur AC           -> Home Lab (:3006 / :9443, store_id = store-01)
+    let queryStoreParam = '';
+    try {
+      queryStoreParam = (new URLSearchParams(window.location.search).get('store') || '').trim().toLowerCase();
+    } catch {}
     const targetId = storeId || localStorage.getItem('ketoko_active_store_id');
+    const host = window.location.hostname.toLowerCase();
+    const isLocalHost =
+      host === '100.76.165.88' ||
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.startsWith('192.168.') ||
+      host.startsWith('10.') ||
+      host.startsWith('172.') ||
+      host === 'home-lab-server.tailcb5321.ts.net' ||
+      host.endsWith('.tailcb5321.ts.net');
+    const useCloudBackup = localStorage.getItem('ketoko_use_cloud_backup') === '1';
+
+    const isKoperasiTarget =
+      queryStoreParam.startsWith('koperasi') ||
+      queryStoreParam.startsWith('store-koperasimsl') ||
+      (!queryStoreParam && Boolean(targetId && targetId.startsWith('store-koperasimsl')));
+    const isEvsaTarget =
+      queryStoreParam === 'evsa' ||
+      queryStoreParam === 'evsagrosir' ||
+      queryStoreParam === 'store-evsagrosir' ||
+      (!queryStoreParam && targetId === 'store-evsagrosir');
+    const isRaffasyaTarget =
+      queryStoreParam === 'raffasya' ||
+      queryStoreParam === 'tokoraffasya' ||
+      queryStoreParam === 'store-raffasya' ||
+      (!queryStoreParam && targetId === 'store-raffasya');
+    const isTumbuhMakmur =
+      !isKoperasiTarget &&
+      !isEvsaTarget &&
+      !isRaffasyaTarget &&
+      (queryStoreParam === 'tumbuhmakmur' ||
+        queryStoreParam === 'store-01' ||
+        !targetId ||
+        targetId === 'store-01' ||
+        host === 'tumbuhmakmur.ketokopos.online' ||
+        host.endsWith('.tumbuhmakmur.ketokopos.online'));
+
+    if (isLocalHost && !useCloudBackup) {
+      if (isKoperasiTarget) {
+        const kopHl = getKoperasiHomeLabCluster();
+        return {
+          url: kopHl.url,
+          anonKey: kopHl.anonKey,
+          clusterId: kopHl.id,
+          clusterName: kopHl.name,
+          isConfigured: true
+        };
+      }
+      if (isEvsaTarget) {
+        const evsaHl = getEvsaHomeLabCluster();
+        return {
+          url: evsaHl.url,
+          anonKey: evsaHl.anonKey,
+          clusterId: evsaHl.id,
+          clusterName: evsaHl.name,
+          isConfigured: true
+        };
+      }
+      if (isRaffasyaTarget) {
+        const rafHl = getRaffasyaHomeLabCluster();
+        return {
+          url: rafHl.url,
+          anonKey: rafHl.anonKey,
+          clusterId: rafHl.id,
+          clusterName: rafHl.name,
+          isConfigured: true
+        };
+      }
+      if (isTumbuhMakmur) {
+        const hl = getTumbuhMakmurHomeLabCluster();
+        return {
+          url: hl.url,
+          anonKey: hl.anonKey,
+          clusterId: hl.id,
+          clusterName: hl.name,
+          isConfigured: true
+        };
+      }
+    }
+
+    // 1. Cek apakah ada profil toko aktif dengan kredensial custom
     const profileRaw = localStorage.getItem('ketoko_store_profile');
     if (profileRaw) {
       try {
@@ -236,34 +401,13 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
         }
       } catch {}
     }
-    // 2b. Toko Tumbuh Makmur (store-01) memakai cluster home lab sebagai
-    // database utama, kecuali sudah ada kredensial eksplisit di langkah 1-2
-    // di atas. Terdeteksi lewat id toko aktif atau lewat subdomain
-    // tumbuhmakmur.ketokopos.online. Project Supabase baru tetap jadi cadangan
-    // (localStorage 'ketoko_use_cloud_backup' = '1').
+    // 2b. Fallback Toko Tumbuh Makmur (store-01) untuk domain Cloudflare / backup cloud
     const activeId = targetId || localStorage.getItem('ketoko_active_store_id');
-    const host = window.location.hostname.toLowerCase();
-    const isTumbuhMakmur =
+    const isTumbuhMakmurFallback =
       activeId === 'store-01' ||
       host === 'tumbuhmakmur.ketokopos.online' ||
       host.endsWith('.tumbuhmakmur.ketokopos.online');
-    if (isTumbuhMakmur) {
-      // Cadangan cloud: kalau localStorage 'ketoko_use_cloud_backup' = '1',
-      // pakai project Supabase baru (mis. home lab sedang mati lama).
-      const useCloudBackup = localStorage.getItem('ketoko_use_cloud_backup') === '1';
-      // Home lab (HTTPS via Tailscale, satu origin dengan aplikasi) hanya
-      // dipakai kalau aplikasinya disajikan dari home lab atau jaringan
-      // lokal. Dari situs Cloudflare (HTTPS), API home lab tidak satu
-      // origin, jadi tetap pakai cloud di sana.
-      const isLocalHost =
-        host === '100.76.165.88' ||
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host.startsWith('192.168.') ||
-        host.startsWith('10.') ||
-        host.startsWith('172.') ||
-        host === 'home-lab-server.tailcb5321.ts.net' ||
-        host.endsWith('.tailcb5321.ts.net');
+    if (isTumbuhMakmurFallback) {
       if (!useCloudBackup && isLocalHost) {
         const hl = getTumbuhMakmurHomeLabCluster();
         return {
@@ -282,39 +426,6 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
         clusterName: tm.name,
         isConfigured: true
       };
-    }
-    // 2c. Koperasi (store-koperasimsl / store-koperasimsl-cabang) memakai
-    // cluster home lab sebagai database utama, kecuali sudah ada kredensial
-    // eksplisit di langkah 1-2 di atas. Kedua cabang berbagi satu database
-    // Koperasi yang sama (satu dataset karyawan). Cadangan cloud:
-    // localStorage 'ketoko_use_cloud_backup' = '1' (jatuh ke fallback
-    // cluster default = project lama, yang sedang terkunci 402 — jadi
-    // untuk kerja harian Koperasi HARUS dibuka dari aplikasi HTTP home
-    // lab :8080, bukan dari Cloudflare).
-    const isKoperasi =
-      activeId === 'store-koperasimsl' ||
-      activeId === 'store-koperasimsl-cabang';
-    if (isKoperasi) {
-      const useCloudBackup = localStorage.getItem('ketoko_use_cloud_backup') === '1';
-      const isLocalHost =
-        host === '100.76.165.88' ||
-        host === 'localhost' ||
-        host === '127.0.0.1' ||
-        host.startsWith('192.168.') ||
-        host.startsWith('10.') ||
-        host.startsWith('172.') ||
-        host === 'home-lab-server.tailcb5321.ts.net' ||
-        host.endsWith('.tailcb5321.ts.net');
-      if (!useCloudBackup && isLocalHost) {
-        const kh = getKoperasiHomeLabCluster();
-        return {
-          url: kh.url,
-          anonKey: kh.anonKey,
-          clusterId: kh.id,
-          clusterName: kh.name,
-          isConfigured: true
-        };
-      }
     }
   }
 

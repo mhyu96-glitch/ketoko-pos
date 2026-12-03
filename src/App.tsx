@@ -57,7 +57,7 @@ import {
   saveStoresList,
   getStoredStores
 } from './services/storeRegistry';
-import { checkCustomerBranchAccess, normalizeStoreId, isCustomerBelongsToStoreOrCluster, getStoreClusterId } from './utils/customerAccess';
+import { checkCustomerBranchAccess, normalizeStoreId, isCustomerBelongsToStoreOrCluster, getStoreClusterId, isCooperativeStore } from './utils/customerAccess';
 
 function resolveInitialTerminalStore() {
   const hostStore = resolveStoreFromCurrentHost();
@@ -243,6 +243,58 @@ async function seedEvsaGrosirIfNeeded(storeId: string): Promise<void> {
     }
   } catch (e) {
     console.warn('[Evsa Grosir] Seed produk lokal gagal:', e);
+  }
+}
+
+/**
+ * Auto-seed katalog master Toko Raffasya (24.746 produk hasil migrasi iPos 5)
+ * ke IndexedDB lokal sambil menjaga pembaruan stok/harga lokal yang lebih baru.
+ */
+async function seedRaffasyaIfNeeded(storeId: string): Promise<void> {
+  if (!storeId || (storeId !== 'store-raffasya' && getStoreClusterId(storeId) !== 'cluster-raffasya')) return;
+  try {
+    await db.users.bulkPut([
+      { id: 'usr-000', username: 'superadmin', name: 'Master Superadmin (Developer)', role: 'SUPERADMIN', branch_id: 'RFS-01' },
+      { id: 'usr-raffasya-admin', username: 'admin', name: 'Admin Toko Raffasya (Owner)', role: 'ADMIN', branch_id: 'RFS-01' },
+      { id: 'usr-raffasya-kasir', username: 'kasir', name: 'Kasir Toko Raffasya', role: 'CASHIER', branch_id: 'RFS-01' }
+    ] as any);
+  } catch {}
+
+  try {
+    const RAFFASYA_SEED_VERSION = '2026-12-03-v1';
+    const seedVerKey = `ketoko_raffasya_catalog_seed_${storeId}`;
+    const allExisting = await db.products.toArray();
+    const localProds = allExisting.filter((p: any) => p.store_id === storeId);
+    const needsCatalogRefresh =
+      localProds.length < 20000 || localStorage.getItem(seedVerKey) !== RAFFASYA_SEED_VERSION;
+
+    if (needsCatalogRefresh) {
+      const res = await fetch(`/data/raffasya_products.json?v=${RAFFASYA_SEED_VERSION}`);
+      if (res.ok) {
+        const seedItems = (await res.json()) as Product[];
+        const localMap = new Map<string, Product>();
+        for (const lp of localProds) {
+          localMap.set(String(lp.id), lp);
+        }
+        const merged = seedItems.map((sp) => {
+          const targetId = storeId === 'store-raffasya' ? String(sp.id) : `${storeId}-${sp.barcode || sp.id}`;
+          const existing = localMap.get(targetId);
+          if (existing) {
+            const existingTime = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
+            const seedTime = sp.updated_at ? new Date(sp.updated_at).getTime() : 0;
+            if (existingTime > seedTime) return existing;
+            return { ...sp, id: targetId, store_id: storeId, image_url: sp.image_url || existing.image_url || '' };
+          }
+          return { ...sp, id: targetId, store_id: storeId };
+        });
+        for (let i = 0; i < merged.length; i += 2000) {
+          await db.products.bulkPut(merged.slice(i, i + 2000));
+        }
+        localStorage.setItem(seedVerKey, RAFFASYA_SEED_VERSION);
+      }
+    }
+  } catch (e) {
+    console.warn('[Toko Raffasya] Seed produk lokal gagal:', e);
   }
 }
 
@@ -651,14 +703,25 @@ export const App: React.FC = () => {
       if (isCleanStore && activeStore !== 'store-01') {
         await seedKoperasiMslIfNeeded(activeStore);
         await seedEvsaGrosirIfNeeded(activeStore);
+        await seedRaffasyaIfNeeded(activeStore);
         const storeProds = await db.products.toArray();
         setProducts(sortProductsForDisplay(storeProds, activeStore));
         setOverdueCount(0);
 
-        // Bersihkan data pelanggan toko luar yang bocor dari IndexedDB toko baru ini
+        // Bersihkan data pelanggan toko luar & member Koperasi yang bocor dari IndexedDB toko ini
         try {
           const allCust = await db.customers.toArray();
-          const leaked = allCust.filter((c) => !isCustomerBelongsToStoreOrCluster(c.store_id, activeStore));
+          const activeIsCoop = isCooperativeStore(activeStore);
+          const leaked = allCust.filter((c) => {
+            if (!activeIsCoop) {
+              const cid = String(c.id || '').toLowerCase();
+              const cstore = String(c.store_id || '').toLowerCase();
+              if (cstore.startsWith('store-koperasimsl') || cid.startsWith('cust-msl-') || cid.startsWith('emp-')) {
+                return true;
+              }
+            }
+            return !isCustomerBelongsToStoreOrCluster(c.store_id, activeStore);
+          });
           if (leaked.length > 0) {
             await db.customers.bulkDelete(leaked.map((c) => c.id));
             console.log(`[App] Berhasil membersihkan ${leaked.length} data pelanggan luar yang bocor dari toko (${activeStore}).`);
@@ -718,6 +781,24 @@ export const App: React.FC = () => {
             }
           }
           setProducts(sortProductsForDisplay(all, 'store-01'));
+
+          // Pastikan member/karyawan Koperasi atau pelanggan toko lain tidak pernah tercampur di store-01
+          try {
+            const allCust = await db.customers.toArray();
+            const leaked = allCust.filter((c) => {
+              const cid = String(c.id || '').toLowerCase();
+              const cstore = String(c.store_id || '').toLowerCase();
+              return (
+                cstore.startsWith('store-koperasimsl') ||
+                cid.startsWith('cust-msl-') ||
+                cid.startsWith('emp-') ||
+                !isCustomerBelongsToStoreOrCluster(c.store_id, 'store-01')
+              );
+            });
+            if (leaked.length > 0) {
+              await db.customers.bulkDelete(leaked.map((c) => c.id));
+            }
+          } catch {}
 
           // 2. Tarik pembaruan produk & tombstones terbaru dari Cloud Supabase untuk store-01
           if (navigator.onLine) {
@@ -1388,16 +1469,38 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isOnline) return;
 
-    // 1. Cek dan dorong transaksi offline yang masih antre setiap 60 detik (sangat ringan)
+    // 1. Cek dan dorong transaksi & edit stok offline yang masih antre setiap 60 detik (sangat ringan)
     const queueInterval = setInterval(async () => {
       try {
+        if (!navigator.onLine) return;
+        await syncService.pushPendingProductsToSupabase();
         const pending = await syncService.getPendingCount();
-        if (pending > 0 && navigator.onLine) {
+        if (pending > 0) {
           await syncService.pushLocalTransactionsToSupabase();
           await syncService.reconcileQueue();
         }
       } catch {}
     }, 60000);
+
+    // 1.b Khusus Home Lab (lokal, gratis egress, tanpa Realtime WebSocket):
+    // tarik delta stok yang baru berubah & transaksi terbaru tiap 20 detik saat tab aktif
+    // (dan saldo kuota karyawan Koperasi tiap 30 detik) supaya Kasir & Admin selalu sinkron otomatis!
+    const homeLabDeltaInterval = syncService.isUsingHomeLab()
+      ? setInterval(async () => {
+          if (document.visibilityState !== 'visible' || !navigator.onLine || isSyncingRef.current) return;
+          try {
+            await syncService.pushPendingProductsToSupabase();
+            const delta = await syncService.pullProductDeltas();
+            if (delta.count > 0) {
+              await loadLocalProducts();
+            }
+            await syncService.pullTransactionsFromSupabase(30);
+            if (isCooperativeStore(syncService.getActiveStoreId())) {
+              await syncService.pullCustomersFromSupabase(false);
+            }
+          } catch {}
+        }, 20000)
+      : null;
 
     // 2. Sinkronisasi penuh berkala setiap 15 menit (dulu 5 menit — full pull
     //    pelanggan + 24.531 produk tiap 5 menit adalah penyebab utama egress jebol)
@@ -1483,6 +1586,7 @@ export const App: React.FC = () => {
 
     return () => {
       clearInterval(queueInterval);
+      if (homeLabDeltaInterval) clearInterval(homeLabDeltaInterval);
       clearInterval(fullSyncInterval);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
@@ -1492,7 +1596,7 @@ export const App: React.FC = () => {
       window.removeEventListener('ketoko_transaction_updated', handleTrxUpdated);
       window.removeEventListener('ketoko_product_deleted', handleProductDeleted);
     };
-  }, [isOnline, handleManualSync]);
+  }, [isOnline, handleManualSync, loadLocalProducts]);
 
   // In-memory Barcode & SKU Map for Sub-millisecond (0.01ms) O(1) Lookups
   const { barcodeIndex, idIndex } = useMemo(() => {

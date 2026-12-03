@@ -124,6 +124,28 @@ export const DEFAULT_REGISTERED_STORES: RegisteredStoreInfo[] = [
     isClean: true,
     clusterId: 'cluster-evsagrosir',
     clusterName: 'Cluster Toko Evsa Grosir'
+  },
+  {
+    id: 'store-raffasya',
+    name: 'TOKO RAFFASYA',
+    branch: 'Toko Raffasya (RFS-01)',
+    branchId: 'RFS-01',
+    address: '-',
+    receiptHeader: 'TOKO RAFFASYA',
+    receiptFooter: 'Terima kasih telah berbelanja di Toko Raffasya!',
+    ownerName: 'Admin Toko Raffasya',
+    phone: '-',
+    subdomain: 'raffasya',
+    onlineDomain: 'https://raffasya.ketokopos.online',
+    localServer: 'http://localhost:5858',
+    licensePlan: 'PRO LIFETIME (Aktif)',
+    adminUser: 'admin (Owner Toko Raffasya)',
+    cashierUser: 'kasir (Kasir Toko Raffasya)',
+    productsCount: '24.746 Produk (Migrasi iPos 5)',
+    status: 'ONLINE',
+    isClean: true,
+    clusterId: 'cluster-raffasya',
+    clusterName: 'Cluster Toko Raffasya'
   }
 ];
 
@@ -132,10 +154,10 @@ function mergeWithDefaultStores(list: RegisteredStoreInfo[]): RegisteredStoreInf
   for (const item of list) {
     if (item && item.id) byId.set(item.id, item);
   }
-  // Pastikan definisi resmi toko utama, koperasi MSL, & Toko Evsa Grosir selalu up-to-date
+  // Pastikan definisi resmi toko utama, koperasi MSL, Toko Evsa Grosir & Toko Raffasya selalu up-to-date
   for (const def of DEFAULT_REGISTERED_STORES) {
     const existing = byId.get(def.id);
-    if (!existing || def.id.startsWith('store-koperasimsl') || def.id === 'store-evsagrosir') {
+    if (!existing || def.id.startsWith('store-koperasimsl') || def.id === 'store-evsagrosir' || def.id === 'store-raffasya') {
       byId.set(def.id, { ...(existing || {}), ...def });
     } else if (!existing.clusterId || (def.id !== 'store-01' && existing.clusterId === 'cluster-default')) {
       byId.set(def.id, { ...existing, clusterId: def.clusterId, clusterName: def.clusterName });
@@ -193,6 +215,44 @@ export function resolveStoreFromCurrentHost(): RegisteredStoreInfo {
   const hostname = window.location.hostname.toLowerCase();
   const allStores = getStoredStores();
 
+  // 0. Explicit URL query parameter (?store=koperasimsl | koperasimsl-cabang | evsagrosir | raffasya | tumbuhmakmur)
+  // Memudahkan akses tiap toko langsung dari Home Lab (mis. https://home-lab-server.tailcb5321.ts.net:9443/?store=raffasya)
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const storeParam = (params.get('store') || '').trim().toLowerCase();
+    if (storeParam) {
+      const aliasMap: Record<string, string> = {
+        tumbuhmakmur: 'store-01',
+        'store-01': 'store-01',
+        koperasimsl: 'store-koperasimsl',
+        koperasi: 'store-koperasimsl',
+        'store-koperasimsl': 'store-koperasimsl',
+        'koperasimsl-cabang': 'store-koperasimsl-cabang',
+        'koperasi-mill': 'store-koperasimsl-cabang',
+        'store-koperasimsl-cabang': 'store-koperasimsl-cabang',
+        evsagrosir: 'store-evsagrosir',
+        evsa: 'store-evsagrosir',
+        'store-evsagrosir': 'store-evsagrosir',
+        raffasya: 'store-raffasya',
+        tokoraffasya: 'store-raffasya',
+        'store-raffasya': 'store-raffasya',
+        borneoetam: 'store-borneoetam',
+        'store-borneoetam': 'store-borneoetam'
+      };
+      const targetStoreId = aliasMap[storeParam] || storeParam;
+      const matched = allStores.find(
+        (s) => s.id.toLowerCase() === targetStoreId || s.subdomain?.toLowerCase() === storeParam
+      );
+      if (matched) {
+        if (localStorage.getItem('ketoko_active_store_id') !== matched.id) {
+          localStorage.setItem('ketoko_active_store_id', matched.id);
+          localStorage.setItem('ketoko_is_clean_store', matched.isClean ? 'true' : 'false');
+        }
+        return matched;
+      }
+    }
+  } catch {}
+
   // 1. Direct Subdomain Matching on ketokopos.online (e.g. borneoetam.ketokopos.online)
   if (hostname.endsWith('.ketokopos.online')) {
     const parts = hostname.split('.');
@@ -217,6 +277,9 @@ export function resolveStoreFromCurrentHost(): RegisteredStoreInfo {
         }
         if (sub === 'evsagrosir' || sub === 'tokoevsagrosir' || sub === 'evsa') {
           return DEFAULT_REGISTERED_STORES[4];
+        }
+        if (sub === 'raffasya' || sub === 'tokoraffasya') {
+          return DEFAULT_REGISTERED_STORES[5];
         }
 
         // Dynamic sub-tenant fallback

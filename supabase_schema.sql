@@ -174,6 +174,28 @@ CREATE INDEX IF NOT EXISTS idx_receivables_customer_id ON receivables(customer_i
 CREATE INDEX IF NOT EXISTS idx_receivables_due_date ON receivables(due_date);
 CREATE INDEX IF NOT EXISTS idx_receivables_status ON receivables(status);
 
+-- 9.b TABEL PEMBELIAN BARANG (PURCHASES / RESTOCK FAKTUR SUPPLIER)
+CREATE TABLE IF NOT EXISTS purchases (
+    id TEXT PRIMARY KEY,
+    store_id TEXT NOT NULL DEFAULT 'store-01',
+    invoice_number TEXT NOT NULL,
+    supplier_id TEXT,
+    supplier_name TEXT NOT NULL,
+    date TEXT NOT NULL,
+    payment_type TEXT DEFAULT 'CASH',
+    due_date TEXT,
+    subtotal NUMERIC(15, 2) DEFAULT 0,
+    discount NUMERIC(15, 2) DEFAULT 0,
+    total NUMERIC(15, 2) NOT NULL DEFAULT 0,
+    status TEXT DEFAULT 'RECEIVED',
+    cashier_name TEXT,
+    notes TEXT,
+    items JSONB DEFAULT '[]'::jsonb,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT timezone('utc'::text, now()) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_purchases_store_id ON purchases(store_id);
+CREATE INDEX IF NOT EXISTS idx_purchases_created_at ON purchases(created_at);
+
 -- 10. TABEL AUDIT LOG SINKRONISASI (SYNC_LOGS)
 CREATE TABLE IF NOT EXISTS sync_logs (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -200,6 +222,7 @@ ALTER TABLE transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE transaction_items ENABLE ROW LEVEL SECURITY;
 ALTER TABLE debts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE receivables ENABLE ROW LEVEL SECURITY;
+ALTER TABLE purchases ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_logs ENABLE ROW LEVEL SECURITY;
 
 -- Kebijakan akses Anon / Public untuk POS Client
@@ -211,6 +234,7 @@ CREATE POLICY "Allow public read/write transactions" ON transactions FOR ALL USI
 CREATE POLICY "Allow public read/write transaction_items" ON transaction_items FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Allow public read/write debts" ON debts FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Allow public read/write receivables" ON receivables FOR ALL USING (true) WITH CHECK (true);
+CREATE POLICY "Allow public read/write purchases" ON purchases FOR ALL USING (true) WITH CHECK (true);
 CREATE POLICY "Allow public read/write sync_logs" ON sync_logs FOR ALL USING (true) WITH CHECK (true);
 
 -- 12. PENTING: JANGAN AKTIFKAN TRIGGER AUTO DEDUCT STOCK DI SUPABASE

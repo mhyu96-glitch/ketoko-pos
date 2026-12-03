@@ -1,6 +1,6 @@
 import { db, type PendingSyncItem } from '../db';
 import { api } from '../api/client';
-import { getSupabaseClient, getSupabaseConfig } from '../api/supabaseClient';
+import { getSupabaseClient, getSupabaseConfig, isHomeLabEndpoint } from '../api/supabaseClient';
 import { INITIAL_PRODUCTS } from '../api/mockData';
 import type { Transaction, Product, Customer, MemberDepositMutation } from '../types';
 import { lanService } from './lanService';
@@ -259,6 +259,44 @@ export class SyncService {
   // tiap 45 detik hanya memboroskan kuota tanpa menambah data baru.
   private lastCustomerPullAt = 0;
   private lastProductPullAt = 0;
+  private lastProductDeltaIso: string | null = null;
+  private stockSyncChain: Promise<void> = Promise.resolve();
+
+  public isUsingHomeLab(): boolean {
+    return isHomeLabEndpoint(getSupabaseConfig().url);
+  }
+
+  private getPendingProductIds(): Set<string> {
+    try {
+      const raw = localStorage.getItem('ketoko_pending_product_ids');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr.map(String));
+      }
+    } catch {}
+    return new Set();
+  }
+
+  private markProductPendingSync(productId: string) {
+    try {
+      const cleanId = String(productId).trim();
+      if (!cleanId) return;
+      const set = this.getPendingProductIds();
+      set.add(cleanId);
+      localStorage.setItem('ketoko_pending_product_ids', JSON.stringify(Array.from(set).slice(-1000)));
+    } catch {}
+  }
+
+  private clearProductPendingSync(productId: string) {
+    try {
+      const cleanId = String(productId).trim();
+      if (!cleanId) return;
+      const set = this.getPendingProductIds();
+      if (set.delete(cleanId)) {
+        localStorage.setItem('ketoko_pending_product_ids', JSON.stringify(Array.from(set)));
+      }
+    } catch {}
+  }
 
   public getLastCloudIssue(): string | null {
     return this.reachabilityCache && !this.reachabilityCache.ok ? (this.reachabilityCache.reason || this.lastError) : null;
@@ -288,6 +326,10 @@ export class SyncService {
 
     const supabase = getSupabaseClient();
     if (!supabase) return null;
+
+    // Server Home Lab memakai Postgres + PostgREST murni (tanpa Realtime WebSocket);
+    // sinkronisasi antar komputer Home Lab ditangani oleh delta-sync ringan.
+    if (this.isUsingHomeLab()) return null;
 
     if (this.cloudLiveChannel) {
       return this.cloudLiveChannel;
@@ -878,14 +920,15 @@ export class SyncService {
       ? new Map(knownUpdatedStocks.map((s) => [s.id, s.stock]))
       : null;
 
+    const soldMap = new Map<string, number>();
+    for (const item of trxToSave.items) {
+      const pId = String(item.product_id).trim();
+      soldMap.set(pId, (soldMap.get(pId) || 0) + (Number(item.qty) || 0));
+    }
+    const nowIso = new Date().toISOString();
+
     await db.transaction('rw', db.transactions, db.products, db.syncQueue, async () => {
       await db.transactions.put(trxToSave);
-
-      const soldMap = new Map<string, number>();
-      for (const item of trxToSave.items) {
-        const pId = String(item.product_id).trim();
-        soldMap.set(pId, (soldMap.get(pId) || 0) + (Number(item.qty) || 0));
-      }
 
       for (const [prodId, qtyToDeduct] of soldMap.entries()) {
         const prod = await db.products.get(prodId);
@@ -897,7 +940,8 @@ export class SyncService {
             : Math.max(0, (Number(prod.stock) || 0) - qtyToDeduct);
 
           await db.products.update(prodId, {
-            stock: newStock
+            stock: newStock,
+            updated_at: nowIso
           });
           updatedStocks.push({ id: prodId, stock: newStock });
         }
@@ -908,29 +952,64 @@ export class SyncService {
         payload: trxToSave,
         status: 'pending',
         attempts: 0,
-        created_at: new Date().toISOString()
+        created_at: nowIso
       };
       await db.syncQueue.put(queueItem);
     });
 
-    // 1. Update stok di tabel products Supabase Cloud secara langsung jika online
+    // 1. Update stok di server (Home Lab / Supabase) berbasis stok terbaru di server
+    //    (read-then-deduct berurutan) agar kasir TIDAK PERNAH menimpa stok baru
+    //    yang baru saja diedit admin di komputer lain dengan angka lokal lama/0!
     if (navigator.onLine && updatedStocks.length > 0) {
-      try {
-        const supabase = getSupabaseClient();
-        if (supabase) {
-          for (const s of updatedStocks) {
-            Promise.resolve(
-              supabase
+      const entries = Array.from(soldMap.entries());
+      const localStockMap = new Map(updatedStocks.map((s) => [s.id, s.stock]));
+      this.stockSyncChain = this.stockSyncChain
+        .then(async () => {
+          const supabase = getSupabaseClient();
+          if (!supabase) return;
+          const serverReconciled: Array<{ id: string; stock: number }> = [];
+          for (const [prodId, qtyToDeduct] of entries) {
+            try {
+              const { data: remoteRow, error: readErr } = await supabase
                 .from('products')
-                .update({ stock: s.stock, updated_at: new Date().toISOString() })
-                .eq('id', s.id)
+                .select('stock')
+                .eq('id', prodId)
                 .eq('store_id', activeStoreId)
-            ).catch(() => {});
+                .maybeSingle();
+
+              const fallbackStock = localStockMap.get(prodId) ?? 0;
+              const finalStock =
+                !readErr && remoteRow && typeof remoteRow.stock === 'number'
+                  ? Math.max(0, Number(remoteRow.stock) - qtyToDeduct)
+                  : fallbackStock;
+
+              const ts = new Date().toISOString();
+              const { error: updErr } = await supabase
+                .from('products')
+                .update({ stock: finalStock, updated_at: ts })
+                .eq('id', prodId)
+                .eq('store_id', activeStoreId);
+
+              if (!updErr) {
+                if (finalStock !== fallbackStock) {
+                  await db.products.update(prodId, { stock: finalStock, updated_at: ts }).catch(() => {});
+                  serverReconciled.push({ id: prodId, stock: finalStock });
+                }
+              } else {
+                this.markProductPendingSync(prodId);
+              }
+            } catch {
+              this.markProductPendingSync(prodId);
+            }
           }
-        }
-      } catch (err) {
-        console.warn('[Sync] Gagal update stok produk di Supabase:', err);
-      }
+          if (serverReconciled.length > 0 && typeof window !== 'undefined') {
+            this.realtimeCallbacks.onStockUpdated?.(serverReconciled);
+            window.dispatchEvent(new CustomEvent('ketoko_catalog_synced', { detail: { count: serverReconciled.length } }));
+          }
+        })
+        .catch((err) => {
+          console.warn('[Sync] Gagal update stok produk di server:', err);
+        });
     }
 
     // 2. Siarkan ke tab/jendela lain di mesin yang sama via BroadcastChannel
@@ -1368,18 +1447,21 @@ export class SyncService {
 
     try {
       const storeId = this.getActiveStoreId();
-      const pendingItems = await db.syncQueue
+      const belongsToActiveStore = (trxStoreId?: string | null) =>
+        storeId === 'store-01' ? !trxStoreId || trxStoreId === 'store-01' : trxStoreId === storeId;
+
+      const pendingItems = (await db.syncQueue
         .where('status')
         .equals('pending')
         .or('status')
         .equals('failed')
         .or('status')
         .equals('syncing')
-        .toArray();
+        .toArray()).filter((item) => belongsToActiveStore(item.payload?.store_id));
 
-      // Kumpulkan juga transaksi di db.transactions yang belum synced
+      // Kumpulkan juga transaksi di db.transactions milik toko aktif ini saja yang belum synced
       const unsyncedTransactions = await db.transactions
-        .filter((t) => !t.synced)
+        .filter((t) => !t.synced && belongsToActiveStore(t.store_id))
         .toArray();
 
       const queueIds = new Set(pendingItems.map((p) => p.id));
@@ -2016,6 +2098,7 @@ export class SyncService {
 
     // 1. Simpan langsung ke IndexedDB lokal (Dexie) - Eksekusi instan (< 5ms)
     await db.products.put(updatedProd);
+    this.markProductPendingSync(cleanId);
 
     // 1.b Dispatch DOM event lokal seketika (0ms delay) agar UI langsung menampilkan produk baru/diubah
     if (typeof window !== 'undefined') {
@@ -2072,7 +2155,7 @@ export class SyncService {
               .from('products')
               .upsert(cloudPayload, { onConflict: 'id' });
             const timeoutPromise = new Promise<{ error: any }>((_, reject) =>
-              setTimeout(() => reject(new Error('Cloud upsert timeout')), 4000)
+              setTimeout(() => reject(new Error('Cloud upsert timeout')), 8000)
             );
 
             let { error: upsertErr } = await Promise.race([upsertPromise, timeoutPromise]).catch((e) => ({ error: e }));
@@ -2085,7 +2168,9 @@ export class SyncService {
             }
 
             if (upsertErr) {
-              console.warn('[Sync] Gagal upsert produk ke Supabase:', upsertErr.message);
+              console.warn('[Sync] Gagal upsert produk ke server (akan dicoba ulang otomatis):', upsertErr.message);
+            } else {
+              this.clearProductPendingSync(cleanId);
             }
 
             // Siarkan langsung event real-time ke seluruh komputer kasir di jaringan mana saja
@@ -2586,10 +2671,10 @@ export class SyncService {
       return { count: 0, error: 'Cloud offline' };
     }
 
-    // Hemat egress: lewati full pull pelanggan bila baru saja ditarik (<10 menit).
-    // Pelanggan baru dari mesin lain tetap masuk instan lewat Realtime broadcast.
-    // Parameter force dipakai oleh sync manual agar pengguna tetap bisa memaksa tarik.
-    if (!force && this.lastCustomerPullAt && Date.now() - this.lastCustomerPullAt < 600000) {
+    // Hemat egress di Supabase Cloud (10 menit); di Home Lab (lokal, gratis egress,
+    // tanpa Realtime WebSocket) cukup jeda 30 detik agar saldo kuota karyawan Koperasi 1 & 2 tetap sinkron.
+    const customerPullCooldownMs = this.isUsingHomeLab() ? 30000 : 600000;
+    if (!force && this.lastCustomerPullAt && Date.now() - this.lastCustomerPullAt < customerPullCooldownMs) {
       return { count: 0 };
     }
 
@@ -2671,8 +2756,19 @@ export class SyncService {
         if (custErr) throw custErr;
         if (!cloudBatch || cloudBatch.length === 0) break;
 
+        const activeIsCoop = isCooperativeStore(activeStoreId);
         const normalizedBatch: Customer[] = (cloudBatch as Customer[])
-          .filter((c) => isCustomerBelongsToStoreOrCluster(c.store_id || activeStoreId, activeStoreId))
+          .filter((c) => {
+            // Hard-guard isolasi: member/karyawan Koperasi TIDAK PERNAH boleh masuk ke Tumbuh Makmur maupun Evsa Grosir
+            if (!activeIsCoop) {
+              const cid = String(c.id || '').toLowerCase();
+              const cstore = String(c.store_id || '').toLowerCase();
+              if (cstore.startsWith('store-koperasimsl') || cid.startsWith('cust-msl-') || cid.startsWith('emp-')) {
+                return false;
+              }
+            }
+            return isCustomerBelongsToStoreOrCluster(c.store_id || activeStoreId, activeStoreId);
+          })
           .map((c) => {
             const existing = localMap.get(String(c.id).trim());
             const baseHydrated = hydrateCloudCustomer(c, activeStoreId, existing);
@@ -2736,10 +2832,19 @@ export class SyncService {
 
     try {
       const storeId = this.getActiveStoreId();
+      const activeIsCoop = isCooperativeStore(storeId);
       const allLocal = await db.customers.toArray();
-      const valid = allLocal.filter(
-        (c) => c && c.id && c.name && isCustomerBelongsToStoreOrCluster(c.store_id || storeId, storeId)
-      );
+      const valid = allLocal.filter((c) => {
+        if (!c || !c.id || !c.name) return false;
+        if (!activeIsCoop) {
+          const cid = String(c.id).toLowerCase();
+          const cstore = String(c.store_id || '').toLowerCase();
+          if (cstore.startsWith('store-koperasimsl') || cid.startsWith('cust-msl-') || cid.startsWith('emp-')) {
+            return false;
+          }
+        }
+        return isCustomerBelongsToStoreOrCluster(c.store_id || storeId, storeId);
+      });
       if (valid.length === 0) return { count: 0 };
 
       // Tarik peta ringkas address & phone dari Cloud agar PIN HP karyawan tidak pernah tertimpa saat batch push
@@ -2828,6 +2933,121 @@ export class SyncService {
     }
   }
 
+  /**
+   * Kirim ulang perubahan produk/stok lokal yang sempat gagal terunggah ke server
+   * (misal karena timeout / offline saat admin klik Simpan), agar edit stok
+   * tidak pernah hilang diam-diam.
+   */
+  async pushPendingProductsToSupabase(): Promise<{ pushedCount: number }> {
+    const pendingIds = Array.from(this.getPendingProductIds());
+    if (pendingIds.length === 0 || !navigator.onLine) return { pushedCount: 0 };
+    const supabase = getSupabaseClient();
+    if (!supabase || !(await this.isSupabaseReachable())) return { pushedCount: 0 };
+
+    const storeId = this.getActiveStoreId();
+    let pushed = 0;
+    for (const id of pendingIds) {
+      try {
+        const prod = await db.products.get(id);
+        if (!prod) {
+          this.clearProductPendingSync(id);
+          continue;
+        }
+        const payload = {
+          id: String(prod.id),
+          store_id: prod.store_id || storeId,
+          barcode: prod.barcode || String(prod.id),
+          name: prod.name,
+          category: prod.category || 'Umum',
+          buy_price: Number(prod.buy_price) || 0,
+          retail_price: Number(prod.retail_price) || 0,
+          wholesale_price: Number(prod.wholesale_price) || 0,
+          stock: Number(prod.stock) || 0,
+          unit: prod.unit || 'Pcs',
+          rack_location: prod.rack_location || 'Rak Utama',
+          image_url: prod.image_url || '',
+          updated_at: prod.updated_at || new Date().toISOString()
+        };
+        const { error } = await supabase.from('products').upsert(payload, { onConflict: 'id' });
+        if (!error) {
+          this.clearProductPendingSync(id);
+          pushed++;
+        }
+      } catch {}
+    }
+    return { pushedCount: pushed };
+  }
+
+  /**
+   * Tarik hanya produk yang baru berubah (delta by updated_at) dari server Home Lab.
+   * Sangat ringan (0-5 baris per panggilan, 0 biaya egress) untuk menggantikan Realtime WebSocket
+   * agar komputer Kasir dan Admin selalu melihat stok terbaru dalam hitungan detik.
+   */
+  async pullProductDeltas(): Promise<{ count: number }> {
+    if (!navigator.onLine) return { count: 0 };
+    const supabase = getSupabaseClient();
+    if (!supabase || !(await this.isSupabaseReachable())) return { count: 0 };
+
+    try {
+      const storeId = this.getActiveStoreId();
+      const sinceIso = this.lastProductDeltaIso
+        ? new Date(Math.max(0, new Date(this.lastProductDeltaIso).getTime() - 5000)).toISOString()
+        : new Date(Date.now() - 10 * 60 * 1000).toISOString();
+
+      const { data: changed, error } = await supabase
+        .from('products')
+        .select('*')
+        .eq('store_id', storeId)
+        .gt('updated_at', sinceIso)
+        .order('updated_at', { ascending: true })
+        .limit(300);
+
+      if (error || !changed || changed.length === 0) {
+        this.lastProductDeltaIso = new Date().toISOString();
+        return { count: 0 };
+      }
+
+      const deletedIds = this.getDeletedProductIds();
+      const pendingIds = this.getPendingProductIds();
+      const toPut: Product[] = [];
+      let newestIso = this.lastProductDeltaIso || sinceIso;
+
+      for (const cp of changed as Product[]) {
+        const cId = String(cp.id).trim();
+        if (!cId || deletedIds.has(cId)) continue;
+        if (cp.updated_at && cp.updated_at > newestIso) newestIso = cp.updated_at;
+        // Jangan timpa produk yang masih menunggu antrean push dari mesin ini
+        if (pendingIds.has(cId)) continue;
+
+        const local = await db.products.get(cId).catch(() => undefined);
+        if (local && local.updated_at && cp.updated_at) {
+          if (new Date(local.updated_at).getTime() > new Date(cp.updated_at).getTime()) {
+            continue;
+          }
+        }
+        toPut.push({
+          ...cp,
+          id: cId,
+          store_id: cp.store_id || storeId,
+          min_wholesale_qty: Number(cp.min_wholesale_qty ?? local?.min_wholesale_qty) || 1,
+          min_stock_alert: Number(cp.min_stock_alert ?? local?.min_stock_alert) || 5,
+          image_url: cp.image_url || local?.image_url || ''
+        });
+      }
+
+      this.lastProductDeltaIso = newestIso;
+      if (toPut.length > 0) {
+        await db.products.bulkPut(toPut);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ketoko_catalog_synced', { detail: { count: toPut.length } }));
+        }
+      }
+      return { count: toPut.length };
+    } catch {
+      return { count: 0 };
+    }
+  }
+
   async pullFromSupabase(force = false): Promise<{ count: number; error?: string; products?: Product[] }> {
     const supabase = getSupabaseClient();
     if (!supabase) {
@@ -2837,10 +3057,10 @@ export class SyncService {
       return { count: 0, error: 'Cloud offline' };
     }
 
-    // Hemat egress: katalog produk (24.531 item di Tumbuh Makmur) jangan ditarik
-    // ulang tiap sync 5 menit. Perubahan produk masuk instan lewat Realtime
-    // broadcast (product_updated / catalog_refreshed). Full pull cukup 15 menit sekali.
-    if (!force && this.lastProductPullAt && Date.now() - this.lastProductPullAt < 900000) {
+    // Hemat egress di Supabase Cloud (15 menit), sedangkan di Home Lab (lokal,
+    // gratis egress & tanpa Realtime WebSocket) cukup jeda 60 detik.
+    const pullCooldownMs = this.isUsingHomeLab() ? 60000 : 900000;
+    if (!force && this.lastProductPullAt && Date.now() - this.lastProductPullAt < pullCooldownMs) {
       return { count: 0, products: [] };
     }
 
@@ -2928,9 +3148,13 @@ export class SyncService {
             localMap.set(String(lp.id).trim(), lp);
           }
 
+          const pendingIds = this.getPendingProductIds();
           const mergedProducts: Product[] = activeProducts.map((cp) => {
             const cId = String(cp.id).trim();
             const local = localMap.get(cId);
+            if (local && pendingIds.has(cId)) {
+              return local;
+            }
             if (local && local.updated_at && cp.updated_at) {
               const localTime = new Date(local.updated_at).getTime();
               const cloudTime = new Date(cp.updated_at).getTime();
@@ -2956,6 +3180,7 @@ export class SyncService {
         }
 
         this.lastSyncTime = new Date().toISOString();
+        this.lastProductDeltaIso = this.lastSyncTime;
         localStorage.setItem('ketoko_last_sync_time', this.lastSyncTime);
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('ketoko_catalog_synced', { detail: { count: activeProducts.length } }));
@@ -2987,8 +3212,11 @@ export class SyncService {
       this.notifyStatusChange();
       const storeId = this.getActiveStoreId();
 
-      // 1. Ambil seluruh produk aktif di IndexedDB lokal komputer ini
-      const allProducts = await db.products.toArray();
+      // 1. Ambil seluruh produk aktif milik toko ini di IndexedDB lokal (isolasi ketat antar toko!)
+      const rawProducts = await db.products.toArray();
+      const allProducts = rawProducts.filter((p) =>
+        storeId === 'store-01' ? !p.store_id || p.store_id === 'store-01' : p.store_id === storeId
+      );
       const total = allProducts.length;
       const chunkSize = 200;
       let current = 0;
@@ -3335,8 +3563,10 @@ export class SyncService {
     try {
       const storeId = this.getActiveStoreId();
 
-      // 1. Push local debts
-      const localDebts = await db.debts.toArray();
+      // 1. Push local debts milik toko aktif saja (cegah silang antar toko)
+      const localDebts = (await db.debts.toArray()).filter((d) =>
+        storeId === 'store-01' ? !d.store_id || d.store_id === 'store-01' : d.store_id === storeId
+      );
       if (localDebts.length > 0) {
         for (const d of localDebts) {
           if (d.supplier_id) {
@@ -3386,8 +3616,10 @@ export class SyncService {
         }
       }
 
-      // 3. Push local receivables
-      const localRecs = await db.receivables.toArray();
+      // 3. Push local receivables milik toko aktif saja (cegah silang antar toko)
+      const localRecs = (await db.receivables.toArray()).filter((r) =>
+        storeId === 'store-01' ? !r.store_id || r.store_id === 'store-01' : r.store_id === storeId
+      );
       if (localRecs.length > 0) {
         for (const r of localRecs) {
           if (r.customer_id) {
@@ -3467,6 +3699,7 @@ export class SyncService {
       }
 
       // Jalankan seluruh modul sinkronisasi tanpa saling memblokir jika salah satu gagal
+      await this.pushPendingProductsToSupabase().catch((err) => console.warn('[Sync] pushPendingProducts failed:', err));
       await this.pushLocalTransactionsToSupabase().catch((err) => console.warn('[Sync] pushLocal failed:', err));
       await this.reconcileQueue().catch((err) => console.warn('[Sync] reconcileQueue failed:', err));
       await this.pullTransactionsFromSupabase().catch((err) => console.warn('[Sync] pullTransactions failed:', err));
