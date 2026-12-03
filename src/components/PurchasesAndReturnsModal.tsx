@@ -198,45 +198,64 @@ export const PurchasesAndReturnsModal: React.FC<PurchasesAndReturnsModalProps> =
   }, [isOpen, initialTab]);
 
   const loadData = async () => {
-    // 1. Tarik dari LAN jika mode klien / server aktif
-    if (lanService.isLanActive()) {
-      try {
-        const centralPurchases = await lanService.fetchCentralPurchases();
-        if (centralPurchases && centralPurchases.length > 0) {
-          await db.purchases.bulkPut(centralPurchases);
-        }
-      } catch (err) {
-        console.warn('[Purchases] Gagal tarik pembelian dari LAN:', err);
-      }
-    }
-
-    // 2. Tarik dari Supabase jika online
-    if (navigator.onLine) {
-      try {
-        await syncService.pullPurchasesFromSupabase();
-      } catch (err) {
-        console.warn('[Purchases] Gagal tarik pembelian dari Supabase:', err);
-      }
-    }
-
     const activeStore = normalizeStoreId(getCurrentActiveStoreId());
-    const rawPurchases = await db.purchases.toArray();
-    const allPurchases = rawPurchases
-      .filter((p: any) =>
-        activeStore === 'store-01' ? !p.store_id || p.store_id === 'store-01' : p.store_id === activeStore
-      )
-      .sort((a, b) => {
-        const da = String(a.date || a.created_at || '');
-        const dbDate = String(b.date || b.created_at || '');
-        if (dbDate !== da) return dbDate.localeCompare(da);
-        return String(b.created_at || b.invoice_number || '').localeCompare(String(a.created_at || a.invoice_number || ''));
-      });
+    const readLocalPurchases = async () => {
+      const rawPurchases =
+        activeStore === 'store-01'
+          ? await db.purchases.toArray()
+          : await db.purchases.where('store_id').equals(activeStore).toArray();
+      return rawPurchases
+        .filter((p: any) =>
+          activeStore === 'store-01' ? !p.store_id || p.store_id === 'store-01' : p.store_id === activeStore
+        )
+        .sort((a, b) => {
+          const da = String(a.date || a.created_at || '');
+          const dbDate = String(b.date || b.created_at || '');
+          if (dbDate !== da) return dbDate.localeCompare(da);
+          return String(b.created_at || b.invoice_number || '').localeCompare(String(a.created_at || a.invoice_number || ''));
+        });
+    };
+
+    // 0. Tampilkan data pembelian lokal SEKETIKA (< 20ms) tanpa menunggu jaringan / baca 24rb produk!
+    let allPurchases = await readLocalPurchases();
+    setPurchases(allPurchases);
+
+    // 1 & 2. Tarik pembaruan dari LAN & Server (Home Lab / Cloud) di latar belakang
+    void (async () => {
+      let updated = false;
+      if (lanService.isLanActive()) {
+        try {
+          const centralPurchases = await lanService.fetchCentralPurchases();
+          if (centralPurchases && centralPurchases.length > 0) {
+            await db.purchases.bulkPut(centralPurchases);
+            updated = true;
+          }
+        } catch (err) {
+          console.warn('[Purchases] Gagal tarik pembelian dari LAN:', err);
+        }
+      }
+      if (navigator.onLine) {
+        try {
+          const res = await syncService.pullPurchasesFromSupabase(600);
+          if (res && res.count > 0) updated = true;
+        } catch (err) {
+          console.warn('[Purchases] Gagal tarik pembelian dari server:', err);
+        }
+      }
+      if (updated) {
+        const fresh = await readLocalPurchases();
+        setPurchases(fresh);
+      }
+    })();
+
     const allPRet = (await db.purchaseReturns.toArray()).filter((r: any) =>
       activeStore === 'store-01' ? !r.store_id || r.store_id === 'store-01' : r.store_id === activeStore
     );
     const allSRet = (await db.salesReturns.toArray()).filter((r: any) =>
       activeStore === 'store-01' ? !r.store_id || r.store_id === 'store-01' : r.store_id === activeStore
     );
+    setPurchaseReturns(allPRet);
+    setSalesReturns(allSRet);
 
     // Bersihkan supplier default AC warisan di toko non-AC
     if (activeStore !== 'store-01') {
@@ -320,12 +339,12 @@ export const PurchasesAndReturnsModal: React.FC<PurchasesAndReturnsModalProps> =
       } catch {}
     }
 
-    const allProducts = await db.products.toArray();
-
-    setPurchases(allPurchases);
-    setPurchaseReturns(allPRet);
-    setSalesReturns(allSRet);
     setSuppliers(allSuppliers);
+
+    const allProducts =
+      activeStore === 'store-01'
+        ? (await db.products.toArray()).filter((p: any) => !p.store_id || p.store_id === 'store-01')
+        : await db.products.where('store_id').equals(activeStore).toArray();
     setProducts(allProducts);
 
     if (!poSupplierId && allSuppliers.length > 0) {
