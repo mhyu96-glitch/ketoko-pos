@@ -7,7 +7,11 @@ import {
   Receipt, 
   Plus,
   Search,
-  Trash2
+  Trash2,
+  ChevronDown,
+  ChevronUp,
+  ChevronLeft,
+  ChevronRight
 } from 'lucide-react';
 import { db } from '../db';
 import type { Purchase, PurchaseReturn, SalesReturn, Supplier, Product } from '../types';
@@ -55,6 +59,13 @@ export const PurchasesAndReturnsModal: React.FC<PurchasesAndReturnsModalProps> =
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
 
+  // Filter, Expand & Pagination untuk Histori Pembelian
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyPayFilter, setHistoryPayFilter] = useState<'ALL' | 'CASH' | 'TEMPO'>('ALL');
+  const [historyPage, setHistoryPage] = useState(1);
+  const [expandedPurchaseId, setExpandedPurchaseId] = useState<string | null>(null);
+  const HISTORY_PAGE_SIZE = 25;
+
   // State: Add New Purchase
   const [isAddingPurchase, setIsAddingPurchase] = useState(false);
   const [poInvoice, setPoInvoice] = useState('');
@@ -96,6 +107,33 @@ export const PurchasesAndReturnsModal: React.FC<PurchasesAndReturnsModalProps> =
   const [isRetSalesSearching, setIsRetSalesSearching] = useState(false);
   const [retSalesQty, setRetSalesQty] = useState<number>(1);
   const [retSalesReason, setRetSalesReason] = useState('');
+
+  // Filtered & paginated Purchase History (terbaru di atas, pencarian cepat)
+  const filteredPurchases = useMemo(() => {
+    const q = historySearch.toLowerCase().trim();
+    return purchases.filter((p) => {
+      if (historyPayFilter !== 'ALL' && p.payment_type !== historyPayFilter) return false;
+      if (!q) return true;
+      if ((p.invoice_number || '').toLowerCase().includes(q)) return true;
+      if ((p.supplier_name || '').toLowerCase().includes(q)) return true;
+      if ((p.date || '').includes(q)) return true;
+      return Array.isArray(p.items) && p.items.some((it: any) => (it.product_name || '').toLowerCase().includes(q));
+    });
+  }, [purchases, historySearch, historyPayFilter]);
+
+  const totalHistoryPages = Math.max(1, Math.ceil(filteredPurchases.length / HISTORY_PAGE_SIZE));
+  const safeHistoryPage = Math.min(historyPage, totalHistoryPages);
+  const pagedPurchases = useMemo(() => {
+    const start = (safeHistoryPage - 1) * HISTORY_PAGE_SIZE;
+    return filteredPurchases.slice(start, start + HISTORY_PAGE_SIZE);
+  }, [filteredPurchases, safeHistoryPage]);
+
+  const formatShortDate = (raw?: string | null) => {
+    if (!raw) return '-';
+    const d = new Date(raw.length === 10 ? `${raw}T00:00:00` : raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric' });
+  };
 
   // Fast autocomplete search results for PO (top 8)
   const poSearchResults = useMemo(() => {
@@ -181,10 +219,24 @@ export const PurchasesAndReturnsModal: React.FC<PurchasesAndReturnsModalProps> =
       }
     }
 
-    const allPurchases = await db.purchases.toArray();
-    const allPRet = await db.purchaseReturns.toArray();
-    const allSRet = await db.salesReturns.toArray();
     const activeStore = normalizeStoreId(getCurrentActiveStoreId());
+    const rawPurchases = await db.purchases.toArray();
+    const allPurchases = rawPurchases
+      .filter((p: any) =>
+        activeStore === 'store-01' ? !p.store_id || p.store_id === 'store-01' : p.store_id === activeStore
+      )
+      .sort((a, b) => {
+        const da = String(a.date || a.created_at || '');
+        const dbDate = String(b.date || b.created_at || '');
+        if (dbDate !== da) return dbDate.localeCompare(da);
+        return String(b.created_at || b.invoice_number || '').localeCompare(String(a.created_at || a.invoice_number || ''));
+      });
+    const allPRet = (await db.purchaseReturns.toArray()).filter((r: any) =>
+      activeStore === 'store-01' ? !r.store_id || r.store_id === 'store-01' : r.store_id === activeStore
+    );
+    const allSRet = (await db.salesReturns.toArray()).filter((r: any) =>
+      activeStore === 'store-01' ? !r.store_id || r.store_id === 'store-01' : r.store_id === activeStore
+    );
 
     // Bersihkan supplier default AC warisan di toko non-AC
     if (activeStore !== 'store-01') {
@@ -1043,50 +1095,229 @@ export const PurchasesAndReturnsModal: React.FC<PurchasesAndReturnsModalProps> =
                 </div>
               )}
 
+              {/* Filter & Pencarian Histori Pembelian */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 bg-white px-4 py-3 rounded-2xl border border-[#e4d5c7] shadow-2xs">
+                <div className="relative flex-1 min-w-[220px] max-w-md">
+                  <Search className="w-3.5 h-3.5 text-[#8a6b53] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={historySearch}
+                    onChange={(e) => {
+                      setHistorySearch(e.target.value);
+                      setHistoryPage(1);
+                    }}
+                    placeholder="Cari no. faktur, supplier, tanggal, atau nama barang..."
+                    className="w-full pl-9 pr-3 py-1.5 text-xs border border-[#dfcebe] rounded-xl bg-[#fcf9f5] focus:bg-white focus:outline-none focus:border-[#96633b]"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {([
+                    { id: 'ALL', label: 'Semua' },
+                    { id: 'CASH', label: 'Tunai' },
+                    { id: 'TEMPO', label: 'Tempo' }
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        setHistoryPayFilter(opt.id);
+                        setHistoryPage(1);
+                      }}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold border transition-all ${
+                        historyPayFilter === opt.id
+                          ? 'bg-[#7c4e2f] text-white border-[#7c4e2f]'
+                          : 'bg-[#fcf9f5] text-[#543c2e] border-[#dfcebe] hover:bg-[#f1e5d8]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  <span className="ml-1 text-[11px] font-bold text-[#634837] bg-[#f5ece3] px-2.5 py-1.5 rounded-xl border border-[#e4d5c7] whitespace-nowrap">
+                    {filteredPurchases.length.toLocaleString('id-ID')} Faktur
+                  </span>
+                </div>
+              </div>
+
               {/* Table Purchases */}
               <div className="bg-white rounded-3xl border border-[#e4d5c7] shadow-xs overflow-hidden">
-                <div className="overflow-x-auto max-h-[calc(100vh-260px)] custom-scroll">
-                  <table className="w-full text-left text-xs">
+                <div className="overflow-x-auto max-h-[calc(100vh-330px)] custom-scroll">
+                  <table className="w-full text-left text-xs border-collapse">
                     <thead className="sticky top-0 bg-[#f1e5d8] z-10">
                       <tr className="border-b border-[#dfcebe] text-[#634837] text-[10px] font-black uppercase tracking-wider">
-                        <th className="py-3 px-4">No. Faktur</th>
-                        <th className="py-3 px-4">Tanggal</th>
-                        <th className="py-3 px-4">Supplier</th>
-                        <th className="py-3 px-4 text-center">Metode Bayar</th>
+                        <th className="py-3 px-4 whitespace-nowrap">No. Faktur</th>
+                        <th className="py-3 px-3 whitespace-nowrap">Tanggal</th>
+                        <th className="py-3 px-3 whitespace-nowrap">Supplier</th>
+                        <th className="py-3 px-3 text-center whitespace-nowrap">Metode Bayar</th>
                         <th className="py-3 px-4">Rincian Item</th>
-                        <th className="py-3 px-4 text-right">Total Pembelian</th>
+                        <th className="py-3 px-4 text-right whitespace-nowrap">Total Pembelian</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#f0e4d7] font-medium">
-                      {purchases.map((p) => (
-                        <tr key={p.id} className="hover:bg-[#fcf8f4] transition-colors">
-                          <td className="py-3 px-4 font-mono font-bold text-[#332219]">{p.invoice_number}</td>
-                          <td className="py-3 px-4 text-[#856b59]">{p.date}</td>
-                          <td className="py-3 px-4 font-bold text-[#332219]">{p.supplier_name}</td>
-                          <td className="py-3 px-4 text-center">
-                            <span className={`px-2.5 py-1 rounded-full text-[10px] font-black border ${
-                              p.payment_type === 'CASH' ? 'bg-[#edf5ee] text-[#166534] border-[#cce2cf]' : 'bg-[#faebd7] text-[#7c4e2f] border-[#eed7c4]'
-                            }`}>
-                              {p.payment_type === 'CASH' ? 'TUNAI' : `TEMPO (${p.due_date})`}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4">
-                            <div className="text-[#543c2e]">
-                              {p.items.map((it: any, idx: number) => (
-                                <span key={idx} className="inline-block bg-[#f5ece3] border border-[#dfcebe] px-2 py-0.5 rounded-md text-[10px] mr-1 mb-1">
-                                  {it.product_name} ({it.qty}x)
-                                </span>
-                              ))}
-                            </div>
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono font-black text-[#7c4e2f] text-sm">
-                            {formatRupiah(p.total)}
+                      {pagedPurchases.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-12 text-center text-[#856b59] text-xs font-semibold">
+                            Tidak ada faktur pembelian yang cocok.
                           </td>
                         </tr>
-                      ))}
+                      ) : (
+                        pagedPurchases.map((p) => {
+                          const itemsList = Array.isArray(p.items) ? p.items : [];
+                          const isExpanded = expandedPurchaseId === p.id;
+                          const previewItems = itemsList.slice(0, 3);
+                          const hiddenCount = Math.max(0, itemsList.length - previewItems.length);
+                          return (
+                            <React.Fragment key={p.id}>
+                              <tr
+                                onClick={() => setExpandedPurchaseId(isExpanded ? null : p.id)}
+                                className={`cursor-pointer transition-colors align-top ${
+                                  isExpanded ? 'bg-[#fbf4ec]' : 'hover:bg-[#fcf8f4]'
+                                }`}
+                              >
+                                <td className="py-3 px-4 font-mono font-bold text-[#332219] whitespace-nowrap">
+                                  <div className="flex items-center gap-1.5">
+                                    {isExpanded ? (
+                                      <ChevronUp className="w-3.5 h-3.5 text-[#96633b] shrink-0" />
+                                    ) : (
+                                      <ChevronDown className="w-3.5 h-3.5 text-[#a68c78] shrink-0" />
+                                    )}
+                                    <span>{p.invoice_number}</span>
+                                  </div>
+                                </td>
+                                <td className="py-3 px-3 text-[#6e5645] whitespace-nowrap font-semibold">
+                                  {formatShortDate(p.date)}
+                                </td>
+                                <td className="py-3 px-3 font-bold text-[#332219] whitespace-nowrap max-w-[160px] truncate capitalize" title={p.supplier_name}>
+                                  {p.supplier_name || '-'}
+                                </td>
+                                <td className="py-3 px-3 text-center whitespace-nowrap">
+                                  <div className="inline-flex flex-col items-center gap-0.5">
+                                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black border whitespace-nowrap ${
+                                      p.payment_type === 'CASH'
+                                        ? 'bg-[#edf5ee] text-[#166534] border-[#cce2cf]'
+                                        : 'bg-[#faebd7] text-[#7c4e2f] border-[#eed7c4]'
+                                    }`}>
+                                      {p.payment_type === 'CASH' ? 'TUNAI' : 'TEMPO'}
+                                    </span>
+                                    {p.payment_type !== 'CASH' && p.due_date && (
+                                      <span className="text-[10px] text-[#8a6b53] font-semibold whitespace-nowrap">
+                                        JT: {formatShortDate(p.due_date)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-4 min-w-[260px]">
+                                  <div className="flex flex-wrap items-center gap-1 text-[#543c2e]">
+                                    {previewItems.map((it: any, idx: number) => (
+                                      <span
+                                        key={idx}
+                                        className="inline-flex items-center gap-1 bg-[#f5ece3] border border-[#e3d3c3] px-2 py-0.5 rounded-lg text-[10.5px] max-w-[240px]"
+                                        title={`${it.product_name} (${Number(it.qty || 0).toLocaleString('id-ID')}x)`}
+                                      >
+                                        <span className="truncate font-semibold">{it.product_name}</span>
+                                        <span className="text-[#8a5a32] font-black shrink-0">
+                                          ×{Number(it.qty || 0).toLocaleString('id-ID')}
+                                        </span>
+                                      </span>
+                                    ))}
+                                    {hiddenCount > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          setExpandedPurchaseId(isExpanded ? null : p.id);
+                                        }}
+                                        className="px-2 py-0.5 rounded-lg text-[10.5px] font-black bg-[#96633b]/10 text-[#7c4e2f] border border-[#96633b]/30 hover:bg-[#96633b]/20 whitespace-nowrap"
+                                      >
+                                        {isExpanded ? 'Tutup rincian' : `+${hiddenCount} item lainnya`}
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono font-black text-[#7c4e2f] text-xs sm:text-sm whitespace-nowrap tabular-nums">
+                                  {formatRupiah(p.total)}
+                                </td>
+                              </tr>
+
+                              {isExpanded && itemsList.length > 0 && (
+                                <tr className="bg-[#fdf9f4]">
+                                  <td colSpan={6} className="px-6 py-3 border-t border-[#efe2d4]">
+                                    <div className="rounded-2xl border border-[#e4d5c7] bg-white overflow-hidden">
+                                      <div className="px-3.5 py-2 bg-[#f7efe6] border-b border-[#e4d5c7] flex items-center justify-between text-[11px] font-bold text-[#543c2e]">
+                                        <span>Detail {itemsList.length} Item — Faktur {p.invoice_number}</span>
+                                        <span className="text-[#856b59] font-semibold">Supplier: {p.supplier_name}</span>
+                                      </div>
+                                      <div className="max-h-60 overflow-y-auto custom-scroll">
+                                        <table className="w-full text-[11px]">
+                                          <thead className="bg-[#fcf9f5] text-[#856b59] text-[10px] uppercase border-b border-[#f0e4d7]">
+                                            <tr>
+                                              <th className="py-1.5 px-3 text-left w-8">#</th>
+                                              <th className="py-1.5 px-3 text-left">Nama Barang</th>
+                                              <th className="py-1.5 px-3 text-right whitespace-nowrap">Qty</th>
+                                              <th className="py-1.5 px-3 text-right whitespace-nowrap">Harga Beli</th>
+                                              <th className="py-1.5 px-3 text-right whitespace-nowrap">Subtotal</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-[#f5ece3]">
+                                            {itemsList.map((it: any, idx: number) => (
+                                              <tr key={idx} className="hover:bg-[#fcf8f4]">
+                                                <td className="py-1.5 px-3 text-[#8a6b53]">{idx + 1}</td>
+                                                <td className="py-1.5 px-3 font-semibold text-[#332219]">{it.product_name}</td>
+                                                <td className="py-1.5 px-3 text-right font-mono font-bold text-[#543c2e] whitespace-nowrap">
+                                                  {Number(it.qty || 0).toLocaleString('id-ID')} {it.unit || 'PCS'}
+                                                </td>
+                                                <td className="py-1.5 px-3 text-right font-mono text-[#6e5645] whitespace-nowrap">
+                                                  {formatRupiah(Number(it.buy_price) || 0)}
+                                                </td>
+                                                <td className="py-1.5 px-3 text-right font-mono font-bold text-[#7c4e2f] whitespace-nowrap">
+                                                  {formatRupiah(Number(it.subtotal) || 0)}
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })
+                      )}
                     </tbody>
                   </table>
                 </div>
+
+                {/* Pagination Bar */}
+                {totalHistoryPages > 1 && (
+                  <div className="px-4 py-2.5 border-t border-[#e4d5c7] bg-[#faf4ed] flex items-center justify-between text-xs">
+                    <span className="text-[#6e5645] font-semibold">
+                      Menampilkan {((safeHistoryPage - 1) * HISTORY_PAGE_SIZE) + 1}–{Math.min(safeHistoryPage * HISTORY_PAGE_SIZE, filteredPurchases.length)} dari {filteredPurchases.length.toLocaleString('id-ID')} faktur
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeHistoryPage <= 1}
+                        onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                        className="px-2.5 py-1 rounded-lg border border-[#dfcebe] bg-white text-[#543c2e] font-bold hover:bg-[#f1e5d8] disabled:opacity-40 inline-flex items-center gap-1"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                      </button>
+                      <span className="px-2.5 py-1 font-bold text-[#3d2617]">
+                        Hal {safeHistoryPage} / {totalHistoryPages}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={safeHistoryPage >= totalHistoryPages}
+                        onClick={() => setHistoryPage((p) => Math.min(totalHistoryPages, p + 1))}
+                        className="px-2.5 py-1 rounded-lg border border-[#dfcebe] bg-white text-[#543c2e] font-bold hover:bg-[#f1e5d8] disabled:opacity-40 inline-flex items-center gap-1"
+                      >
+                        Next <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
             </div>
