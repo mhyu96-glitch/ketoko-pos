@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+﻿import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { KeyRound, ShieldAlert, X } from 'lucide-react';
 import { useCart } from './hooks/useCart';
 import { useNetworkStatus } from './hooks/useNetworkStatus';
@@ -12,6 +12,7 @@ import { getStoreDisplayName, clampEmployeeAllowance, clampEmployeeBalance, isCu
 import { Navbar } from './components/Navbar';
 import { TopMenuBar, type NavView } from './components/TopMenuBar';
 import { DashboardView } from './components/DashboardView';
+import { EvsaCombinedDashboard } from './components/EvsaCombinedDashboard';
 import { InventoryView } from './components/InventoryView';
 import { PosCashierView } from './components/PosCashierView';
 import { PaymentModal } from './components/PaymentModal';
@@ -70,24 +71,10 @@ function resolveInitialTerminalStore() {
   const stores = getStoredStores();
   try {
     const urlParams = new URLSearchParams(window.location.search);
-    const queryStoreId = urlParams.get('store')?.trim().toLowerCase();
+    const queryStoreId = urlParams.get('store')?.trim();
     if (queryStoreId) {
-      // resolveStoreFromCurrentHost() sudah memetakan alias (?store=raffasya -> store-raffasya,
-      // ?store=evsagrosir -> store-evsagrosir, ?store=koperasimsl -> store-koperasimsl)
-      const matchedQuery = stores.find(
-        (s) =>
-          s.id.toLowerCase() === queryStoreId ||
-          s.id.toLowerCase() === `store-${queryStoreId}` ||
-          s.subdomain?.toLowerCase() === queryStoreId
-      );
-      if (matchedQuery) {
-        try {
-          localStorage.setItem('ketoko_active_store_id', matchedQuery.id);
-          localStorage.setItem('ketoko_is_clean_store', matchedQuery.isClean ? 'true' : 'false');
-        } catch {}
-        return matchedQuery;
-      }
-      if (hostStore && hostStore.id) return hostStore;
+      const matchedQuery = stores.find((s) => s.id === queryStoreId);
+      return matchedQuery || { ...hostStore, id: queryStoreId, name: queryStoreId, branch: queryStoreId };
     }
     const hostname = window.location.hostname.toLowerCase();
     const isGenericHost =
@@ -96,21 +83,13 @@ function resolveInitialTerminalStore() {
       hostname.startsWith('192.168.') ||
       hostname.startsWith('10.') ||
       hostname.startsWith('172.') ||
-      hostname.endsWith('.localhost') ||
-      hostname.endsWith('.tailcb5321.ts.net');
+      hostname.endsWith('.localhost');
 
     if (isGenericHost && hostStore.id === 'store-01') {
       const savedId = localStorage.getItem('ketoko_active_store_id')?.trim();
       if (savedId && savedId !== 'store-01') {
-        const matchedSaved = stores.find(
-          (s) => s.id === savedId || s.subdomain?.toLowerCase() === savedId.toLowerCase()
-        );
-        if (matchedSaved) {
-          if (savedId !== matchedSaved.id) {
-            try { localStorage.setItem('ketoko_active_store_id', matchedSaved.id); } catch {}
-          }
-          return matchedSaved;
-        }
+        const matchedSaved = stores.find((s) => s.id === savedId);
+        return matchedSaved || { ...hostStore, id: savedId, name: savedId, branch: savedId };
       }
     }
   } catch {}
@@ -215,7 +194,8 @@ async function seedKoperasiMslIfNeeded(storeId: string): Promise<void> {
  * dibersihkan terlebih dahulu agar tidak tercampur dengan data lama.
  */
 async function seedEvsaGrosirIfNeeded(storeId: string): Promise<void> {
-  if (!storeId || (storeId !== 'store-evsagrosir' && getStoreClusterId(storeId) !== 'cluster-evsagrosir')) return;
+  // Hanya untuk EVSA Grosir — EVSA Market punya katalog sendiri (toko bersih baru).
+  if (storeId !== 'store-evsagrosir') return;
   try {
     await db.users.bulkPut([
       { id: 'usr-000', username: 'superadmin', name: 'Master Superadmin (Developer)', role: 'SUPERADMIN', branch_id: 'EVSA-01' },
@@ -417,7 +397,6 @@ async function seedRaffasyaIfNeeded(
   }
   return readyProducts;
 }
-
 export const App: React.FC = () => {
   // Navigation View ('pos' | 'dashboard' | 'inventory' | 'products' | 'settings' | 'superadmin')
   const [currentView, setCurrentView] = useState<NavView>(() => {
@@ -868,20 +847,10 @@ export const App: React.FC = () => {
         }
         setOverdueCount(0);
 
-        // Bersihkan data pelanggan toko luar & member Koperasi yang bocor dari IndexedDB toko ini
+        // Bersihkan data pelanggan toko luar yang bocor dari IndexedDB toko baru ini
         try {
           const allCust = await db.customers.toArray();
-          const activeIsCoop = isCooperativeStore(activeStore);
-          const leaked = allCust.filter((c) => {
-            if (!activeIsCoop) {
-              const cid = String(c.id || '').toLowerCase();
-              const cstore = String(c.store_id || '').toLowerCase();
-              if (cstore.startsWith('store-koperasimsl') || cid.startsWith('cust-msl-') || cid.startsWith('emp-')) {
-                return true;
-              }
-            }
-            return !isCustomerBelongsToStoreOrCluster(c.store_id, activeStore);
-          });
+          const leaked = allCust.filter((c) => !isCustomerBelongsToStoreOrCluster(c.store_id, activeStore));
           if (leaked.length > 0) {
             await db.customers.bulkDelete(leaked.map((c) => c.id));
             console.log(`[App] Berhasil membersihkan ${leaked.length} data pelanggan luar yang bocor dari toko (${activeStore}).`);
@@ -969,24 +938,6 @@ export const App: React.FC = () => {
             }
           }
           setProducts(sortProductsForDisplay(all, 'store-01'));
-
-          // Pastikan member/karyawan Koperasi atau pelanggan toko lain tidak pernah tercampur di store-01
-          try {
-            const allCust = await db.customers.toArray();
-            const leaked = allCust.filter((c) => {
-              const cid = String(c.id || '').toLowerCase();
-              const cstore = String(c.store_id || '').toLowerCase();
-              return (
-                cstore.startsWith('store-koperasimsl') ||
-                cid.startsWith('cust-msl-') ||
-                cid.startsWith('emp-') ||
-                !isCustomerBelongsToStoreOrCluster(c.store_id, 'store-01')
-              );
-            });
-            if (leaked.length > 0) {
-              await db.customers.bulkDelete(leaked.map((c) => c.id));
-            }
-          } catch {}
 
           // 2. Tarik pembaruan produk & tombstones terbaru dari Cloud Supabase untuk store-01
           if (navigator.onLine) {
@@ -1714,13 +1665,11 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!isOnline) return;
 
-    // 1. Cek dan dorong transaksi & edit stok offline yang masih antre setiap 60 detik (sangat ringan)
+    // 1. Cek dan dorong transaksi offline yang masih antre setiap 60 detik (sangat ringan)
     const queueInterval = setInterval(async () => {
       try {
-        if (!navigator.onLine) return;
-        await syncService.pushPendingProductsToSupabase();
         const pending = await syncService.getPendingCount();
-        if (pending > 0) {
+        if (pending > 0 && navigator.onLine) {
           await syncService.pushLocalTransactionsToSupabase();
           await syncService.reconcileQueue();
         }
@@ -1746,7 +1695,6 @@ export const App: React.FC = () => {
           } catch {}
         }, 20000)
       : null;
-
     // 2. Sinkronisasi penuh berkala setiap 15 menit (dulu 5 menit — full pull
     //    pelanggan + 24.531 produk tiap 5 menit adalah penyebab utama egress jebol)
     const fullSyncInterval = setInterval(() => {
@@ -1836,7 +1784,6 @@ export const App: React.FC = () => {
 
     return () => {
       clearInterval(queueInterval);
-      if (homeLabDeltaInterval) clearInterval(homeLabDeltaInterval);
       clearInterval(fullSyncInterval);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       window.removeEventListener('focus', handleVisibilityOrFocus);
@@ -1846,7 +1793,7 @@ export const App: React.FC = () => {
       window.removeEventListener('ketoko_transaction_updated', handleTrxUpdated);
       window.removeEventListener('ketoko_product_deleted', handleProductDeleted);
     };
-  }, [isOnline, handleManualSync, loadLocalProducts]);
+  }, [isOnline, handleManualSync]);
 
   // In-memory Barcode & SKU Map for Sub-millisecond (0.01ms) O(1) Lookups
   const { barcodeIndex, idIndex } = useMemo(() => {
@@ -3093,7 +3040,7 @@ export const App: React.FC = () => {
         <TopMenuBar
           currentView={currentView}
           onNavigate={(view) => {
-            if (currentUser?.role === 'CASHIER' && (view === 'products' || view === 'inventory')) {
+            if (currentUser?.role === 'CASHIER' && (view === 'products' || view === 'inventory' || view === 'evsa')) {
               setCurrentView('pos');
               return;
             }
@@ -3196,6 +3143,8 @@ export const App: React.FC = () => {
           pendingSyncCount={pendingSyncCount}
           userRole={currentUser?.role}
         />
+      ) : currentView === 'evsa' ? (
+        <EvsaCombinedDashboard onGoToPOS={() => setCurrentView('pos')} />
       ) : currentView === 'products' ? (
         <ProductPriceListView
           products={products}

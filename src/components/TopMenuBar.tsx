@@ -39,7 +39,7 @@ import {
 } from 'lucide-react';
 import { resolveStoreFromCurrentHost } from '../services/storeRegistry';
 
-export type NavView = 'pos' | 'dashboard' | 'inventory' | 'products' | 'settings' | 'superadmin';
+export type NavView = 'pos' | 'dashboard' | 'evsa' | 'inventory' | 'products' | 'settings' | 'superadmin';
 
 interface TopMenuBarProps {
   currentView: NavView;
@@ -109,6 +109,14 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = React.memo(({
   const currentStoreInfo = React.useMemo(() => {
     return resolveStoreFromCurrentHost();
   }, []);
+
+  // Dashboard Gabungan EVSA: hanya untuk ADMIN+ saat toko aktif adalah EVSA
+  // (Grosir/Market), atau SUPERADMIN dari toko mana pun.
+  const showEvsaDashboard =
+    isAdmin &&
+    (isSuperAdmin ||
+      currentStoreInfo.id === 'store-evsagrosir' ||
+      currentStoreInfo.id === 'store-evsamarket');
 
   // Close dropdown on click outside
   useEffect(() => {
@@ -191,6 +199,25 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = React.memo(({
             <LayoutDashboard className={`w-4 h-4 ${currentView === 'dashboard' ? 'text-[#7c4e2f]' : 'text-[#8c7766]'}`} />
             <span>Dashboard</span>
           </button>
+
+          {/* Dashboard Gabungan EVSA (khusus owner/admin toko EVSA) */}
+          {showEvsaDashboard && (
+            <button
+              onClick={() => {
+                onNavigate('evsa');
+                setOpenDropdown(null);
+              }}
+              className={`${navButtonBase} ${
+                currentView === 'evsa'
+                  ? 'bg-[#f5ece3] text-[#6d4327] border-[#dfcebe] ring-2 ring-[#7c4e2f]/20 font-bold'
+                  : 'bg-white hover:bg-[#fbf7f2] text-[#543c2e] border-[#e4d5c7]'
+              }`}
+              title="Laporan gabungan EVSA Grosir + EVSA Market"
+            >
+              <BarChart3 className={`w-4 h-4 ${currentView === 'evsa' ? 'text-[#7c4e2f]' : 'text-[#8c7766]'}`} />
+              <span>Dashboard EVSA</span>
+            </button>
+          )}
 
           {/* 2. Master Data (Khusus ADMIN) */}
           {isAdmin && (
@@ -1167,6 +1194,20 @@ export const TopMenuBar: React.FC<TopMenuBarProps> = React.memo(({
             <LayoutDashboard className="w-4 h-4 text-[#7c4e2f]" />
             <span>Dashboard</span>
           </button>
+
+          {/* Dashboard Gabungan EVSA (khusus owner/admin toko EVSA) */}
+          {showEvsaDashboard && (
+            <button
+              onClick={() => {
+                onNavigate('evsa');
+                setIsMobileMenuOpen(false);
+              }}
+              className="p-2.5 rounded-xl bg-[#fcf8f4] hover:bg-[#faebd7] border border-[#ebdccf] text-left flex items-center space-x-2 text-xs font-bold text-[#5c3c26]"
+            >
+              <BarChart3 className="w-4 h-4 text-[#7c4e2f]" />
+              <span>Dashboard EVSA</span>
+            </button>
+          )}
 
           {/* 2. Master Data / Daftar Produk */}
           {isAdmin && (
