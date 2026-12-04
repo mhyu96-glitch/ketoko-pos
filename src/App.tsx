@@ -71,16 +71,30 @@ function resolveInitialTerminalStore() {
   const stores = getStoredStores();
   try {
     const urlParams = new URLSearchParams(window.location.search);
-    const queryStoreId = urlParams.get('store')?.trim();
+    const queryStoreId = urlParams.get('store')?.trim().toLowerCase();
     if (queryStoreId) {
-      const matchedQuery = stores.find((s) => s.id === queryStoreId);
-      return matchedQuery || { ...hostStore, id: queryStoreId, name: queryStoreId, branch: queryStoreId };
+      // resolveStoreFromCurrentHost sudah menangani alias (?store=evsagrosir -> store-evsagrosir)
+      if (
+        hostStore.id.toLowerCase() === queryStoreId ||
+        hostStore.id.toLowerCase() === `store-${queryStoreId}` ||
+        hostStore.subdomain?.toLowerCase() === queryStoreId
+      ) {
+        return hostStore;
+      }
+      const matchedQuery = stores.find(
+        (s) =>
+          s.id.toLowerCase() === queryStoreId ||
+          s.id.toLowerCase() === `store-${queryStoreId}` ||
+          s.subdomain?.toLowerCase() === queryStoreId
+      );
+      return matchedQuery || hostStore;
     }
     const hostname = window.location.hostname.toLowerCase();
     const isGenericHost =
       hostname === 'localhost' ||
       hostname === '127.0.0.1' ||
       hostname.startsWith('192.168.') ||
+      hostname.startsWith('100.') ||
       hostname.startsWith('10.') ||
       hostname.startsWith('172.') ||
       hostname.endsWith('.localhost');
