@@ -1,4 +1,4 @@
-import type { Product, Transaction, Customer } from '../types';
+import type { Product, Transaction, Customer, User } from '../types';
 import { db } from '../db';
 
 export type LanMode = 'SERVER' | 'CLIENT' | 'STANDALONE';
@@ -458,7 +458,7 @@ class LanService {
       const recentLocal = await db.transactions.orderBy('created_at').reverse().limit(150).toArray().catch(() => []);
       for (const t of recentLocal) {
         const tid = String(t.id || '');
-        if (!tid || alreadyLanPushed.has(tid) || tid.startsWith('trx-evsa-') || tid.startsWith('trx-raffasya-')) continue;
+        if (!tid || alreadyLanPushed.has(tid) || tid.startsWith('trx-evsa-') || tid.startsWith('trx-evsam-') || tid.startsWith('trx-raffasya-')) continue;
         if (storeFilter && t.store_id && t.store_id !== storeFilter) continue;
         if (!pendingMap.has(tid)) {
           pendingMap.set(tid, t);
@@ -509,8 +509,9 @@ class LanService {
       es.onopen = () => {
         this.isOnlineWithServer = true;
         window.dispatchEvent(new CustomEvent('ketoko_lan_status_changed', { detail: { connected: true } }));
-        // Otomatis dorong transaksi lokal tertunda ke PC Server begitu koneksi SSE terbuka!
+        // Otomatis dorong transaksi lokal tertunda & tarik daftar kasir + jam shift terbaru dari PC Server LAN!
         this.pushPendingLocalTransactionsToLan().catch(() => {});
+        this.syncUsersAndShiftFromLan().catch(() => {});
       };
 
       es.onerror = () => {
@@ -646,6 +647,20 @@ class LanService {
             await db.memberDeposits.put(data.mutation).catch(() => {});
           }
           window.dispatchEvent(new CustomEvent('ketoko_member_deposit_updated', { detail: data }));
+        } catch {}
+      });
+
+      es.addEventListener('users_updated', () => {
+        this.syncUsersFromLan().catch(() => {});
+      });
+
+      es.addEventListener('shift_config_updated', (e: MessageEvent) => {
+        try {
+          const data = JSON.parse(e.data);
+          if (data?.store_id && data?.config) {
+            localStorage.setItem(`ketoko_shift_config_${data.store_id}`, JSON.stringify(data.config));
+            window.dispatchEvent(new CustomEvent('ketoko_shift_config_changed', { detail: { storeId: data.store_id, config: data.config } }));
+          }
         } catch {}
       });
 
@@ -1190,6 +1205,161 @@ class LanService {
     }
 
     return { success: false, error: 'Tidak dapat terhubung ke LAN Server' };
+  }
+
+  /**
+   * Ambil daftar akun kasir & admin terpusat dari Server LAN (:5858)
+   */
+  public async fetchCentralUsers(storeId?: string, serverUrl?: string): Promise<User[]> {
+    if (!this.isLanActive() && !serverUrl) return [];
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
+    const activeStore = storeId || (typeof window !== 'undefined' ? localStorage.getItem('ketoko_active_store_id') || '' : '');
+    const query = activeStore ? `?store_id=${encodeURIComponent(activeStore)}` : '';
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${cleanUrl}/api/lan/users${query}`, {
+        headers: { 'Cache-Control': 'no-cache' },
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      if (!res.ok) return [];
+      const json = await res.json();
+      return Array.isArray(json.data) ? json.data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Sinkronkan daftar akun kasir/admin dari Server LAN ke Dexie lokal (menghapus akun yang dihapus di PC lain)
+   */
+  public async syncUsersFromLan(storeId?: string): Promise<User[]> {
+    if (!this.isLanActive()) return [];
+    const activeStore = storeId || (typeof window !== 'undefined' ? localStorage.getItem('ketoko_active_store_id') || '' : '');
+    const serverUsers = await this.fetchCentralUsers(activeStore);
+    if (serverUsers.length === 0) return [];
+    try {
+      const localAll = await db.users.toArray();
+      const serverIds = new Set(serverUsers.map((u) => String(u.id)));
+      const staleIds = localAll
+        .filter((u) => u.role !== 'SUPERADMIN' && (!activeStore || !u.store_id || u.store_id === activeStore) && !serverIds.has(String(u.id)))
+        .map((u) => u.id);
+      if (staleIds.length > 0) {
+        await db.users.bulkDelete(staleIds).catch(() => {});
+      }
+      await db.users.bulkPut(serverUsers);
+      if (activeStore === 'store-evsamarket') {
+        localStorage.setItem('ketoko_evsamarket_users_seeded_v1', '1');
+      }
+      window.dispatchEvent(new CustomEvent('ketoko_users_updated'));
+    } catch {}
+    return serverUsers;
+  }
+
+  /**
+   * Kirim tambah / edit akun kasir ke Server LAN agar semua komputer kasir langsung ter-update
+   */
+  public async upsertCentralUser(user: User, serverUrl?: string): Promise<boolean> {
+    if (!this.isLanActive() && !serverUrl) return false;
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(`${cleanUrl}/api/lan/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(user),
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Hapus akun kasir di Server LAN agar ikut terhapus di seluruh komputer kasir
+   */
+  public async deleteCentralUser(userId: string, storeId?: string, serverUrl?: string): Promise<boolean> {
+    if (!this.isLanActive() && !serverUrl) return false;
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(`${cleanUrl}/api/lan/users/delete`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: userId, store_id: storeId || '' }),
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Ambil jadwal Shift Pagi & Shift Sore terpusat dari Server LAN
+   */
+  public async fetchCentralShiftConfig(storeId?: string, serverUrl?: string): Promise<any | null> {
+    if (!this.isLanActive() && !serverUrl) return null;
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
+    const activeStore = storeId || (typeof window !== 'undefined' ? localStorage.getItem('ketoko_active_store_id') || 'store-01' : 'store-01');
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${cleanUrl}/api/lan/shift-config?store_id=${encodeURIComponent(activeStore)}`, {
+        headers: { 'Cache-Control': 'no-cache' },
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      if (!res.ok) return null;
+      const json = await res.json();
+      return json.data || null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Simpan jadwal Shift Pagi & Shift Sore ke Server LAN agar otomatis sinkron ke seluruh komputer
+   */
+  public async saveCentralShiftConfig(storeId: string, config: any, serverUrl?: string): Promise<boolean> {
+    if (!this.isLanActive() && !serverUrl) return false;
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 3500);
+      const res = await fetch(`${cleanUrl}/api/lan/shift-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ store_id: storeId, config }),
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Sinkronkan sekaligus daftar kasir & jadwal shift dari Server LAN
+   */
+  public async syncUsersAndShiftFromLan(storeId?: string): Promise<void> {
+    if (!this.isLanActive()) return;
+    const activeStore = storeId || (typeof window !== 'undefined' ? localStorage.getItem('ketoko_active_store_id') || 'store-01' : 'store-01');
+    await this.syncUsersFromLan(activeStore).catch(() => {});
+    const cfg = await this.fetchCentralShiftConfig(activeStore).catch(() => null);
+    if (cfg && typeof cfg === 'object') {
+      try {
+        localStorage.setItem(`ketoko_shift_config_${activeStore}`, JSON.stringify(cfg));
+        window.dispatchEvent(new CustomEvent('ketoko_shift_config_changed', { detail: { storeId: activeStore, config: cfg } }));
+      } catch {}
+    }
   }
 
 }

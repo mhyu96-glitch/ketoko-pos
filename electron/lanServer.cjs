@@ -114,8 +114,81 @@ async function syncPendingTransactionsToHomeLab() {
       .all()
       .filter((r) => HOMELAB_ALLOWED_STORES.has(r.store_id || 'store-01'));
 
+    // 2b. Sinkronkan juga produk baru / hasil edit di SQLite LAN ke Home Lab (:3006)
+    let pendingProducts = [];
+    try {
+      pendingProducts = sqliteDb
+        .prepare(`
+          SELECT * FROM products
+          WHERE COALESCE(cloud_synced, 1) = 0
+          ORDER BY updated_at ASC
+          LIMIT 50
+        `)
+        .all()
+        .filter((p) => {
+          const sid = p.store_id || (String(process.env.KETOKO_SEED_STORE || '').toLowerCase() === 'evsamarket' ? 'store-evsamarket' : 'store-evsagrosir');
+          return HOMELAB_ALLOWED_STORES.has(sid);
+        });
+    } catch {}
+
+    let pushedProducts = 0;
+    if (pendingProducts.length > 0) {
+      const markProdSyncedStmt = sqliteDb.prepare('UPDATE products SET cloud_synced = 1 WHERE id = ?');
+      const fallbackStore = String(process.env.KETOKO_SEED_STORE || '').toLowerCase() === 'evsamarket' ? 'store-evsamarket' : 'store-evsagrosir';
+      for (const p of pendingProducts) {
+        try {
+          const sid = p.store_id || fallbackStore;
+          const prodPayload = {
+            id: String(p.id),
+            store_id: sid,
+            barcode: String(p.barcode || p.id || ''),
+            name: String(p.name || 'Produk'),
+            category: String(p.category || 'Umum'),
+            buy_price: Number(p.buy_price) || 0,
+            retail_price: Number(p.retail_price) || 0,
+            wholesale_price: Number(p.wholesale_price) || Number(p.retail_price) || 0,
+            min_wholesale_qty: Number(p.min_wholesale_qty) || 1,
+            stock: Number(p.stock) || 0,
+            unit: String(p.unit || 'Pcs'),
+            rack_location: String(p.rack_location || ''),
+            min_stock_alert: Number(p.min_stock_alert) || 5,
+            image_url: String(p.image_url || ''),
+            created_at: p.updated_at || nowIso,
+            updated_at: p.updated_at || nowIso
+          };
+          const pRes = await fetchWithTimeout(
+            `${HOMELAB_API_URL}/rest/v1/products`,
+            {
+              method: 'POST',
+              headers: {
+                ...authHeaders,
+                'Content-Type': 'application/json',
+                Prefer: 'resolution=merge-duplicates,return=minimal'
+              },
+              body: JSON.stringify(prodPayload)
+            },
+            5000
+          );
+          if (pRes.ok) {
+            markProdSyncedStmt.run(p.id);
+            pushedProducts++;
+          } else {
+            const errTxt = await pRes.text().catch(() => '');
+            homeLabSyncState.last_error = `Upsert produk gagal (${pRes.status}): ${errTxt.slice(0, 120)}`;
+          }
+        } catch (pErr) {
+          homeLabSyncState.last_error = pErr.message;
+          break;
+        }
+      }
+      if (pushedProducts > 0) {
+        homeLabSyncState.last_sync_at = new Date().toISOString();
+        console.log(`[HomeLab Auto-Sync] Berhasil kirim ${pushedProducts} produk baru/edit ke Home Lab (${HOMELAB_API_URL})`);
+      }
+    }
+
     if (pendingRows.length === 0) {
-      return { reachable: true, pushed: 0 };
+      return { reachable: true, pushed: 0, pushed_products: pushedProducts };
     }
 
     const markSyncedStmt = sqliteDb.prepare('UPDATE transactions SET cloud_synced = 1 WHERE id = ?');
@@ -415,6 +488,9 @@ function initCentralDatabase(dataDir) {
     if (!prodCols.includes('unit_conversions_json')) {
       sqliteDb.exec("ALTER TABLE products ADD COLUMN unit_conversions_json TEXT;");
     }
+    if (!prodCols.includes('cloud_synced')) {
+      sqliteDb.exec("ALTER TABLE products ADD COLUMN cloud_synced INTEGER DEFAULT 1;");
+    }
   } catch {}
 
   // Tabel Transaksi Penjualan Terpusat
@@ -630,9 +706,48 @@ function initCentralDatabase(dataDir) {
     );
   `);
 
+  // Tabel Akun Kasir & Admin Terpusat (Sinkron Real-time Antar-PC LAN!)
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      store_id TEXT DEFAULT '',
+      username TEXT NOT NULL,
+      name TEXT NOT NULL,
+      password TEXT,
+      role TEXT DEFAULT 'CASHIER',
+      branch_id TEXT DEFAULT 'BR-01',
+      updated_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_users_store_id ON users(store_id);
+  `);
+
   // Inisialisasi Profil Toko Default jika kosong (mendukung KETOKO_SEED_STORE=evsamarket | evsagrosir)
   const seedStoreEnv = String(process.env.KETOKO_SEED_STORE || '').trim().toLowerCase();
   const isEvsaMarketSeed = seedStoreEnv === 'evsamarket' || seedStoreEnv === 'store-evsamarket';
+
+  // Seed akun kasir bawaan EVSA Market (Tari, Vika, Ridho, Feni + Admin) ke SQLite jika masih kosong
+  try {
+    const userCount = sqliteDb.prepare('SELECT COUNT(*) as count FROM users').get().count;
+    if (userCount === 0 && isEvsaMarketSeed) {
+      const nowUserIso = new Date().toISOString();
+      const seedUsers = [
+        { id: 'usr-evsam-admin', store_id: 'store-evsamarket', username: 'admin', name: 'Admin EVSA Market', role: 'ADMIN', branch_id: 'EVSA-02' },
+        { id: 'usr-evsam-tari', store_id: 'store-evsamarket', username: 'tari', name: 'Tari', role: 'CASHIER', branch_id: 'EVSA-02' },
+        { id: 'usr-evsam-vika', store_id: 'store-evsamarket', username: 'vika', name: 'Vika', role: 'CASHIER', branch_id: 'EVSA-02' },
+        { id: 'usr-evsam-ridho', store_id: 'store-evsamarket', username: 'ridho', name: 'Ridho', role: 'CASHIER', branch_id: 'EVSA-02' },
+        { id: 'usr-evsam-feni', store_id: 'store-evsamarket', username: 'feni', name: 'Feni', role: 'CASHIER', branch_id: 'EVSA-02' }
+      ];
+      const uStmt = sqliteDb.prepare(
+        'INSERT OR REPLACE INTO users (id, store_id, username, name, password, role, branch_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      );
+      for (const u of seedUsers) {
+        uStmt.run(u.id, u.store_id, u.username, u.name, null, u.role, u.branch_id, nowUserIso);
+      }
+      console.log('[LAN Server] Berhasil inisialisasi 5 akun bawaan TOKO EVSA MARKET (Admin, Tari, Vika, Ridho, Feni).');
+    }
+  } catch (uErr) {
+    console.warn('[LAN Server] Notice inisialisasi users:', uErr.message);
+  }
   const checkProfile = sqliteDb.prepare("SELECT value_json FROM store_profile WHERE key = 'profile'").get();
   if (!checkProfile) {
     const defaultProfile = isEvsaMarketSeed
@@ -808,9 +923,13 @@ function handleHttpRequest(req, res) {
     const prodCount = sqliteDb.prepare('SELECT COUNT(*) as count FROM products').get().count;
     const trxCount = sqliteDb.prepare('SELECT COUNT(*) as count FROM transactions').get().count;
     let pendingHomeLab = 0;
+    let pendingHomeLabProducts = 0;
     try {
       pendingHomeLab = sqliteDb
         .prepare("SELECT COUNT(*) as count FROM transactions WHERE COALESCE(cloud_synced, 0) = 0 AND id NOT LIKE 'trx-evsa-%' AND id NOT LIKE 'trx-evsam-%' AND id NOT LIKE 'trx-raffasya-%'")
+        .get().count;
+      pendingHomeLabProducts = sqliteDb
+        .prepare("SELECT COUNT(*) as count FROM products WHERE COALESCE(cloud_synced, 1) = 0")
         .get().count;
     } catch {}
     const profileRow = sqliteDb.prepare("SELECT value_json FROM store_profile WHERE key = 'profile'").get();
@@ -829,6 +948,7 @@ function handleHttpRequest(req, res) {
         url: homeLabSyncState.url,
         reachable: homeLabSyncState.reachable,
         pending_transactions: pendingHomeLab,
+        pending_products: pendingHomeLabProducts,
         synced_total: homeLabSyncState.synced_total,
         last_sync_at: homeLabSyncState.last_sync_at,
         last_check_at: homeLabSyncState.last_check_at,
@@ -1023,8 +1143,8 @@ function handleHttpRequest(req, res) {
       const stmt = sqliteDb.prepare(`
         INSERT OR REPLACE INTO products (
           id, barcode, name, category, buy_price, retail_price, 
-          wholesale_price, min_wholesale_qty, stock, unit, rack_location, min_stock_alert, image_url, updated_at, store_id, unit_conversions_json
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          wholesale_price, min_wholesale_qty, stock, unit, rack_location, min_stock_alert, image_url, updated_at, store_id, unit_conversions_json, cloud_synced
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
       `);
 
       stmt.run(
@@ -1057,8 +1177,86 @@ function handleHttpRequest(req, res) {
 
       // Broadcast update ke semua kasir klien & PC Server via SSE
       broadcastSseEvent('product_updated', broadcastProd);
+      // Dorong otomatis produk baru/edit ke Home Lab (:3006) di latar belakang
+      scheduleHomeLabSync(2500);
 
       return sendJson(200, { status: 'success', data: broadcastProd });
+    });
+  }
+
+  // 4b. Manajemen Akun Kasir & Admin Terpusat Antar-PC LAN
+  if (pathname === '/api/lan/users' && req.method === 'GET') {
+    const storeId = urlObj.searchParams.get('store_id');
+    const rows = storeId
+      ? sqliteDb.prepare("SELECT * FROM users WHERE store_id = ? OR store_id IS NULL OR store_id = '' ORDER BY role ASC, name ASC").all(storeId)
+      : sqliteDb.prepare('SELECT * FROM users ORDER BY role ASC, name ASC').all();
+    return sendJson(200, { status: 'success', count: rows.length, data: rows });
+  }
+
+  if (pathname === '/api/lan/users' && req.method === 'POST') {
+    return readJsonBody((body) => {
+      const list = Array.isArray(body?.users) ? body.users : (body && body.id ? [body] : []);
+      if (list.length === 0) {
+        return sendJson(400, { error: 'Data user tidak valid' });
+      }
+      const nowIso = new Date().toISOString();
+      const stmt = sqliteDb.prepare(
+        'INSERT OR REPLACE INTO users (id, store_id, username, name, password, role, branch_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      );
+      let lastStoreId = '';
+      for (const u of list) {
+        if (!u || !u.id || !u.name) continue;
+        const sid = String(u.store_id || body?.store_id || '');
+        lastStoreId = sid;
+        const uname = String(u.username || u.name.toLowerCase().replace(/\s+/g, '')).trim().toLowerCase();
+        stmt.run(
+          String(u.id),
+          sid,
+          uname,
+          String(u.name).trim(),
+          u.password ? String(u.password) : null,
+          String(u.role || 'CASHIER'),
+          String(u.branch_id || 'BR-01'),
+          u.updated_at || nowIso
+        );
+      }
+      broadcastSseEvent('users_updated', { store_id: lastStoreId, count: list.length });
+      return sendJson(200, { status: 'success', count: list.length });
+    });
+  }
+
+  if (pathname === '/api/lan/users/delete' && req.method === 'POST') {
+    return readJsonBody((body) => {
+      const id = body?.id ? String(body.id) : '';
+      if (!id) return sendJson(400, { error: 'ID user wajib diisi' });
+      sqliteDb.prepare('DELETE FROM users WHERE id = ?').run(id);
+      broadcastSseEvent('users_updated', { store_id: body?.store_id || '', deleted_id: id });
+      return sendJson(200, { status: 'success', deleted_id: id });
+    });
+  }
+
+  // 4c. Jadwal Shift Pagi & Shift Sore Terpusat Antar-PC LAN
+  if (pathname === '/api/lan/shift-config' && req.method === 'GET') {
+    const storeId = urlObj.searchParams.get('store_id') || 'store-01';
+    const row = sqliteDb.prepare('SELECT value_json FROM store_profile WHERE key = ?').get(`shift_config:${storeId}`);
+    let config = null;
+    try { if (row && row.value_json) config = JSON.parse(row.value_json); } catch {}
+    return sendJson(200, { status: 'success', store_id: storeId, data: config });
+  }
+
+  if (pathname === '/api/lan/shift-config' && req.method === 'POST') {
+    return readJsonBody((body) => {
+      const storeId = String(body?.store_id || 'store-01');
+      const config = body?.config;
+      if (!config || typeof config !== 'object') {
+        return sendJson(400, { error: 'Konfigurasi shift tidak valid' });
+      }
+      sqliteDb.prepare('INSERT OR REPLACE INTO store_profile (key, value_json) VALUES (?, ?)').run(
+        `shift_config:${storeId}`,
+        JSON.stringify(config)
+      );
+      broadcastSseEvent('shift_config_updated', { store_id: storeId, config });
+      return sendJson(200, { status: 'success', store_id: storeId, data: config });
     });
   }
 

@@ -41,6 +41,7 @@ import { useTheme, type ThemeCategory } from '../context/ThemeContext';
 import { CustomSelect } from './CustomSelect';
 import { getStoredStores, resolveStoreFromCurrentHost, type RegisteredStoreInfo } from '../services/storeRegistry';
 import { getCurrentActiveStoreId, getStoreDisplayName, normalizeStoreId } from '../utils/customerAccess';
+import { lanService } from '../services/lanService';
 import {
   buildStoreBackupPayload,
   clearBackupFolder,
@@ -157,6 +158,12 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
       setRegisteredStores(getStoredStores());
       setShiftConfig(loadShiftConfig(currentSid));
       loadUsers();
+      if (lanService.isLanActive()) {
+        lanService.syncUsersAndShiftFromLan(currentSid).then(() => {
+          setShiftConfig(loadShiftConfig(currentSid));
+          loadUsers();
+        }).catch(() => {});
+      }
       refreshFolderBackupStatus(currentSid);
     }
   }, [isOpen, initialTab]);
@@ -571,11 +578,14 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
     }
   };
 
-  // Save Shift Schedule Config
+  // Save Shift Schedule Config (sinkron lokal + Server LAN agar semua komputer kasir seragam)
   const handleSaveShiftConfig = (e: React.FormEvent) => {
     e.preventDefault();
     const sid = getCurrentActiveStoreId();
     saveShiftConfig(sid, shiftConfig);
+    if (lanService.isLanActive()) {
+      lanService.saveCentralShiftConfig(sid, shiftConfig).catch(() => {});
+    }
     setShiftSavedNotice(true);
     setTimeout(() => setShiftSavedNotice(false), 3000);
   };
@@ -611,6 +621,9 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
       };
 
       await db.users.put(userRecord);
+      if (lanService.isLanActive()) {
+        lanService.upsertCentralUser(userRecord).catch(() => {});
+      }
       setIsAddingUser(false);
       setEditingUserId(null);
       setNewUserName('');
@@ -627,6 +640,9 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
   const handleDeleteUser = async (userId: string) => {
     if (window.confirm('Hapus akun user ini?')) {
       await db.users.delete(userId);
+      if (lanService.isLanActive()) {
+        lanService.deleteCentralUser(userId, getCurrentActiveStoreId()).catch(() => {});
+      }
       window.dispatchEvent(new CustomEvent('ketoko_users_updated'));
       loadUsers();
     }

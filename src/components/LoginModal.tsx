@@ -14,6 +14,7 @@ import {
 import { db } from '../db';
 import type { User } from '../types';
 import { resolveStoreFromCurrentHost, fetchStoresFromCloud } from '../services/storeRegistry';
+import { lanService } from '../services/lanService';
 import {
   detectShiftByTime,
   getDefaultEvsaMarketUsers,
@@ -62,11 +63,20 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const isDefaultStore = currentStore.id === 'store-01' || currentStore.subdomain === 'tumbuhmakmur';
   const isEvsaMarket = currentStore.id === 'store-evsamarket' || currentStore.subdomain === 'evsamarket';
 
-  // Muat daftar kasir dinamis dari db.users (untuk EVSA Market otomatis seed Tari, Vika, Ridho, Feni + Admin sekali saja agar editan Admin tidak pernah tertimpa!)
+  // Muat daftar kasir dinamis dari Server LAN (bila aktif) & db.users
+  // (untuk EVSA Market otomatis seed Tari, Vika, Ridho, Feni + Admin sekali saja agar editan Admin tidak pernah tertimpa!)
   useEffect(() => {
     let active = true;
-    const loadLoginUsers = async () => {
+    const loadLoginUsers = async (pullLan = false) => {
       try {
+        if (pullLan && lanService.isLanActive()) {
+          await lanService.syncUsersAndShiftFromLan(currentStore.id).catch(() => {});
+          if (active) {
+            const cfg = loadShiftConfig(currentStore.id);
+            setShiftConfig(cfg);
+            setSelectedShift(detectShiftByTime(new Date(), cfg));
+          }
+        }
         if (isEvsaMarket) {
           const seedKey = 'ketoko_evsamarket_users_seeded_v1';
           if (localStorage.getItem(seedKey) !== '1') {
@@ -96,12 +106,19 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         setStoreUsers(filtered);
       } catch {}
     };
-    loadLoginUsers();
-    const onUsersChanged = () => loadLoginUsers();
+    loadLoginUsers(true);
+    const onUsersChanged = () => loadLoginUsers(false);
+    const onShiftChanged = () => {
+      const cfg = loadShiftConfig(currentStore.id);
+      setShiftConfig(cfg);
+      setSelectedShift(detectShiftByTime(new Date(), cfg));
+    };
     window.addEventListener('ketoko_users_updated', onUsersChanged);
+    window.addEventListener('ketoko_shift_config_changed', onShiftChanged);
     return () => {
       active = false;
       window.removeEventListener('ketoko_users_updated', onUsersChanged);
+      window.removeEventListener('ketoko_shift_config_changed', onShiftChanged);
     };
   }, [currentStore.id, currentStore.branchId, isEvsaMarket]);
 
