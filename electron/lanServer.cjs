@@ -14,6 +14,249 @@ let currentPort = 5858;
 let currentDistPath = '';
 let currentDataDir = '';
 
+// ================= AUTOMATIC HOME LAB UPSTREAM SYNC (:3006) =================
+const HOMELAB_API_URL = (process.env.KETOKO_HOMELAB_URL || 'http://100.76.165.88:3006').replace(/\/+$/, '');
+const HOMELAB_API_KEY =
+  process.env.KETOKO_HOMELAB_KEY ||
+  'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ';
+// Hanya toko di cluster Home Lab utama (:3006); Koperasi PT. MSL (:3007/Cloud) tetap terisolasi penuh
+const HOMELAB_ALLOWED_STORES = new Set(['store-evsagrosir', 'store-01', 'store-raffasya']);
+
+const homeLabSyncState = {
+  url: HOMELAB_API_URL,
+  reachable: false,
+  last_sync_at: null,
+  last_check_at: null,
+  synced_total: 0,
+  last_error: null,
+  in_flight: false
+};
+let homeLabDebounceTimer = null;
+
+// UUID v5 deterministik identik dengan src/services/syncService.ts agar item transaksi tidak pernah ganda
+function deterministicUuid(seed) {
+  let h1 = 0xdeadbeef;
+  let h2 = 0x41c6ce57;
+  let h3 = 0x9e3779b9;
+  let h4 = 0x85ebca6b;
+  for (let i = 0; i < seed.length; i++) {
+    const ch = seed.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+    h3 = Math.imul(h3 ^ ch, 2246822519);
+    h4 = Math.imul(h4 ^ ch, 3266489917);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h3 ^ (h3 >>> 13), 3266489909);
+  h3 = Math.imul(h3 ^ (h3 >>> 16), 2246822507) ^ Math.imul(h4 ^ (h4 >>> 13), 3266489909);
+  h4 = Math.imul(h4 ^ (h4 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  const hex = (n) => (n >>> 0).toString(16).padStart(8, '0');
+  const b = hex(h1) + hex(h2) + hex(h3) + hex(h4);
+  return `${b.slice(0, 8)}-${b.slice(8, 12)}-5${b.slice(13, 16)}-${'89ab'[(h2 >>> 0) % 4]}${b.slice(17, 20)}-${b.slice(20, 32)}`;
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = 4000) {
+  const controller = new AbortController();
+  const tid = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
+function scheduleHomeLabSync(delayMs = 3000) {
+  if (homeLabDebounceTimer) clearTimeout(homeLabDebounceTimer);
+  homeLabDebounceTimer = setTimeout(() => {
+    homeLabDebounceTimer = null;
+    syncPendingTransactionsToHomeLab().catch(() => {});
+  }, delayMs);
+}
+
+async function syncPendingTransactionsToHomeLab() {
+  if (!sqliteDb || homeLabSyncState.in_flight || typeof fetch !== 'function') {
+    return { skipped: true };
+  }
+  homeLabSyncState.in_flight = true;
+  const nowIso = new Date().toISOString();
+  try {
+    const authHeaders = {
+      apikey: HOMELAB_API_KEY,
+      Authorization: `Bearer ${HOMELAB_API_KEY}`
+    };
+
+    // 1. Cek cepat apakah Home Lab (:3006) sedang hidup (timeout 2.5 detik, 0 dampak ke kasir)
+    const probeRes = await fetchWithTimeout(
+      `${HOMELAB_API_URL}/rest/v1/transactions?select=id&limit=1`,
+      { method: 'GET', headers: authHeaders },
+      2500
+    );
+    homeLabSyncState.last_check_at = nowIso;
+    if (!probeRes.ok) {
+      homeLabSyncState.reachable = false;
+      homeLabSyncState.last_error = `HTTP ${probeRes.status}`;
+      return { reachable: false, pushed: 0, error: homeLabSyncState.last_error };
+    }
+    homeLabSyncState.reachable = true;
+    homeLabSyncState.last_error = null;
+
+    // 2. Ambil transaksi SQLite yang belum naik ke Home Lab (maks 50 per siklus)
+    const pendingRows = sqliteDb
+      .prepare(`
+        SELECT * FROM transactions
+        WHERE COALESCE(cloud_synced, 0) = 0
+          AND id NOT LIKE 'trx-evsa-%'
+          AND id NOT LIKE 'trx-raffasya-%'
+        ORDER BY created_at ASC
+        LIMIT 50
+      `)
+      .all()
+      .filter((r) => HOMELAB_ALLOWED_STORES.has(r.store_id || 'store-01'));
+
+    if (pendingRows.length === 0) {
+      return { reachable: true, pushed: 0 };
+    }
+
+    const markSyncedStmt = sqliteDb.prepare('UPDATE transactions SET cloud_synced = 1 WHERE id = ?');
+    const getProdStockStmt = sqliteDb.prepare('SELECT id, stock FROM products WHERE id = ?');
+    let pushed = 0;
+    let consecutiveErrors = 0;
+
+    for (const row of pendingRows) {
+      if (consecutiveErrors >= 2) break;
+      try {
+        const storeId = row.store_id || 'store-01';
+        let items = [];
+        try {
+          items = row.items_json ? JSON.parse(row.items_json) : [];
+        } catch {}
+
+        const trxPayload = {
+          id: String(row.id),
+          store_id: storeId,
+          receipt_number: row.receipt_number || String(row.id),
+          branch_id: 'BR-01',
+          cashier_id: row.cashier_id || 'KASIR-01',
+          cashier_name: row.cashier_name || 'Kasir Toko',
+          customer_id: null,
+          customer_name: row.customer_name || null,
+          subtotal: Number(row.subtotal) || 0,
+          discount_amount: Number(row.discount_amount) || 0,
+          tax_amount: Number(row.tax_amount) || 0,
+          grand_total: Number(row.grand_total) || 0,
+          cash_given: Number(row.cash_given) || Number(row.grand_total) || 0,
+          change_due: Number(row.change_returned) || 0,
+          payment_method: row.payment_method || 'CASH',
+          payment_status:
+            row.payment_method === 'TEMPO'
+              ? Number(row.cash_given) >= Number(row.grand_total)
+                ? 'PAID'
+                : 'PENDING'
+              : 'PAID',
+          notes: row.notes || (row.due_date ? `Jatuh Tempo: ${row.due_date}` : null),
+          created_at: row.created_at || nowIso,
+          synced_at: nowIso
+        };
+
+        const trxRes = await fetchWithTimeout(
+          `${HOMELAB_API_URL}/rest/v1/transactions`,
+          {
+            method: 'POST',
+            headers: {
+              ...authHeaders,
+              'Content-Type': 'application/json',
+              Prefer: 'resolution=merge-duplicates,return=minimal'
+            },
+            body: JSON.stringify(trxPayload)
+          },
+          5000
+        );
+
+        if (!trxRes.ok) {
+          const errTxt = await trxRes.text().catch(() => '');
+          throw new Error(`Upsert transaksi gagal (${trxRes.status}): ${errTxt.slice(0, 120)}`);
+        }
+
+        if (Array.isArray(items) && items.length > 0) {
+          const itemsPayload = items.map((it, idx) => {
+            const prodId = String(it.product_id || it.id || 'UNKNOWN');
+            return {
+              id: deterministicUuid(`${row.id}:${prodId}:${idx}`),
+              transaction_id: String(row.id),
+              store_id: storeId,
+              product_id: prodId,
+              product_name: it.product_name || it.name || 'Produk',
+              qty: Number(it.qty) || 1,
+              unit: it.unit || 'Pcs',
+              cost_price: Number(it.buy_price) || 0,
+              unit_price: Number(it.price_applied ?? it.retail_price ?? 0) || 0,
+              subtotal: Number(it.subtotal_item ?? it.subtotal ?? 0) || 0,
+              created_at: row.created_at || nowIso
+            };
+          });
+
+          await fetchWithTimeout(
+            `${HOMELAB_API_URL}/rest/v1/transaction_items`,
+            {
+              method: 'POST',
+              headers: {
+                ...authHeaders,
+                'Content-Type': 'application/json',
+                Prefer: 'resolution=merge-duplicates,return=minimal'
+              },
+              body: JSON.stringify(itemsPayload)
+            },
+            5000
+          ).catch(() => {});
+
+          // Best-effort sinkronkan stok produk terbaru di Home Lab agar laporan stok Owner ikut akurat
+          for (const it of items) {
+            const prodId = String(it.product_id || it.id || '').trim();
+            if (!prodId) continue;
+            const cur = getProdStockStmt.get(prodId);
+            if (cur && cur.stock !== undefined) {
+              await fetchWithTimeout(
+                `${HOMELAB_API_URL}/rest/v1/products?id=eq.${encodeURIComponent(prodId)}&store_id=eq.${encodeURIComponent(storeId)}`,
+                {
+                  method: 'PATCH',
+                  headers: {
+                    ...authHeaders,
+                    'Content-Type': 'application/json',
+                    Prefer: 'return=minimal'
+                  },
+                  body: JSON.stringify({ stock: Number(cur.stock) || 0, updated_at: nowIso })
+                },
+                3000
+              ).catch(() => {});
+            }
+          }
+        }
+
+        markSyncedStmt.run(row.id);
+        pushed++;
+        homeLabSyncState.synced_total++;
+        consecutiveErrors = 0;
+      } catch (err) {
+        consecutiveErrors++;
+        homeLabSyncState.last_error = err.message;
+      }
+    }
+
+    if (pushed > 0) {
+      homeLabSyncState.last_sync_at = new Date().toISOString();
+      console.log(`[HomeLab Auto-Sync] Berhasil kirim ${pushed} transaksi ke Home Lab (${HOMELAB_API_URL})`);
+    }
+    return { reachable: true, pushed };
+  } catch (err) {
+    homeLabSyncState.reachable = false;
+    homeLabSyncState.last_check_at = nowIso;
+    homeLabSyncState.last_error = err.name === 'AbortError' ? 'Home Lab tidak merespons (offline)' : err.message;
+    return { reachable: false, pushed: 0, error: homeLabSyncState.last_error };
+  } finally {
+    homeLabSyncState.in_flight = false;
+  }
+}
+
 // ================= CLOUDFLARE TUNNEL (ONLINE ACCESS) =================
 let tunnelProcess = null;
 let tunnelUrl = null;
@@ -217,6 +460,10 @@ function initCentralDatabase(dataDir) {
     }
     if (!trxCols.includes('store_id')) {
       sqliteDb.exec("ALTER TABLE transactions ADD COLUMN store_id TEXT DEFAULT 'store-01';");
+    }
+    if (!trxCols.includes('cloud_synced')) {
+      sqliteDb.exec("ALTER TABLE transactions ADD COLUMN cloud_synced INTEGER DEFAULT 0;");
+      sqliteDb.exec("UPDATE transactions SET cloud_synced = 1 WHERE id LIKE 'trx-evsa-%' OR id LIKE 'trx-raffasya-%';");
     }
   } catch (migErr) {
     console.warn('[LAN Server] Migration notice on transactions table:', migErr.message);
@@ -533,6 +780,12 @@ function handleHttpRequest(req, res) {
   if (pathname === '/api/lan/status' && req.method === 'GET') {
     const prodCount = sqliteDb.prepare('SELECT COUNT(*) as count FROM products').get().count;
     const trxCount = sqliteDb.prepare('SELECT COUNT(*) as count FROM transactions').get().count;
+    let pendingHomeLab = 0;
+    try {
+      pendingHomeLab = sqliteDb
+        .prepare("SELECT COUNT(*) as count FROM transactions WHERE COALESCE(cloud_synced, 0) = 0 AND id NOT LIKE 'trx-evsa-%' AND id NOT LIKE 'trx-raffasya-%'")
+        .get().count;
+    } catch {}
     const profileRow = sqliteDb.prepare("SELECT value_json FROM store_profile WHERE key = 'profile'").get();
     const profile = profileRow ? JSON.parse(profileRow.value_json) : null;
 
@@ -545,9 +798,26 @@ function handleHttpRequest(req, res) {
       connected_clients: sseClients.length,
       total_products: prodCount,
       total_transactions: trxCount,
+      homelab_sync: {
+        url: homeLabSyncState.url,
+        reachable: homeLabSyncState.reachable,
+        pending_transactions: pendingHomeLab,
+        synced_total: homeLabSyncState.synced_total,
+        last_sync_at: homeLabSyncState.last_sync_at,
+        last_check_at: homeLabSyncState.last_check_at,
+        last_error: homeLabSyncState.last_error
+      },
       store_profile: profile,
       timestamp: new Date().toISOString()
     });
+  }
+
+  // 1.0b Trigger Manual Sinkronisasi PC Server LAN -> Home Lab (:3006)
+  if (pathname === '/api/lan/homelab-sync' && req.method === 'POST') {
+    syncPendingTransactionsToHomeLab()
+      .then((result) => sendJson(200, { status: 'ok', ...result, homelab_sync: homeLabSyncState }))
+      .catch((err) => sendJson(500, { status: 'error', error: err.message }));
+    return;
   }
 
   // 1.1 Health & Diagnostics Endpoint
@@ -908,6 +1178,7 @@ function handleHttpRequest(req, res) {
         }
 
         console.log(`[LAN TRX] Nota ${trx.receipt_number || trxId} (Rp ${Number(trx.grand_total) || 0}) dari ${terminalId} -> Broadcast live ke ${sseClients.length} terminal`);
+        scheduleHomeLabSync(2500);
         return sendJson(200, {
           status: 'success',
           message: 'Transaksi berhasil disimpan ke database terpusat',
@@ -1202,7 +1473,8 @@ function handleHttpRequest(req, res) {
               cash_given = ?,
               change_returned = ?,
               items_json = ?,
-              synced = 1
+              synced = 1,
+              cloud_synced = 0
             WHERE id = ?
           `);
 
@@ -1242,6 +1514,7 @@ function handleHttpRequest(req, res) {
             deposit_balance: updatedSaldoCustomer.deposit_balance
           });
         }
+        scheduleHomeLabSync(2500);
 
         return sendJson(200, {
           status: 'success',
@@ -1288,6 +1561,7 @@ function handleHttpRequest(req, res) {
         const getStockStmt = sqliteDb.prepare('SELECT id, stock FROM products WHERE id = ?');
         const affectedProdIds = new Set();
 
+        const newlyCreatedTrx = [];
         for (const trx of transactions) {
           const isNewTrx = !checkTrxStmt.get(trx.id);
 
@@ -1314,12 +1588,15 @@ function handleHttpRequest(req, res) {
           );
 
           // Hanya potong stok jika transaksi ini benar-benar baru (cegah stok terkurang ganda)
-          if (isNewTrx && Array.isArray(trx.items)) {
-            for (const item of trx.items) {
-              const prodId = item.product_id || item.id;
-              if (prodId) {
-                updateStockStmt.run(Number(item.qty) || 1, trx.created_at, prodId);
-                affectedProdIds.add(prodId);
+          if (isNewTrx) {
+            newlyCreatedTrx.push({ ...trx, synced: true });
+            if (Array.isArray(trx.items)) {
+              for (const item of trx.items) {
+                const prodId = item.product_id || item.id;
+                if (prodId) {
+                  updateStockStmt.run(Number(item.qty) || 1, trx.created_at, prodId);
+                  affectedProdIds.add(prodId);
+                }
               }
             }
           }
@@ -1335,10 +1612,15 @@ function handleHttpRequest(req, res) {
         }
 
         sqliteDb.exec('COMMIT;');
+        console.log(`[LAN SYNC PUSH] Menerima ${successCount} transaksi (${newlyCreatedTrx.length} baru) -> Broadcast live ke ${sseClients.length} terminal`);
+        for (const nt of newlyCreatedTrx.slice(0, 20)) {
+          broadcastSseEvent('transaction_created', { transaction: nt, updated_stocks: updatedStocks });
+        }
         broadcastSseEvent('batch_sync_completed', { count: successCount });
         if (updatedStocks.length > 0) {
           broadcastSseEvent('stock_updated', updatedStocks);
         }
+        scheduleHomeLabSync(2500);
 
         return sendJson(200, {
           status: 'success',
@@ -2275,8 +2557,18 @@ function startLanServer(options = {}) {
       broadcastSseEvent('ping', { time: Date.now() });
     }, 20000);
 
+    // Worker otomatis: dorong transaksi lokal PC Server -> Home Lab (:3006) setiap 45 detik jika Home Lab menyala
+    const homeLabSyncTimer = setInterval(() => {
+      syncPendingTransactionsToHomeLab().catch(() => {});
+    }, 45000);
+    setTimeout(() => {
+      syncPendingTransactionsToHomeLab().catch(() => {});
+    }, 5000);
+
     serverInstance.on('close', () => {
       clearInterval(heartbeatTimer);
+      clearInterval(homeLabSyncTimer);
+      if (homeLabDebounceTimer) clearTimeout(homeLabDebounceTimer);
     });
 
     serverInstance.listen(currentPort, '0.0.0.0', () => {

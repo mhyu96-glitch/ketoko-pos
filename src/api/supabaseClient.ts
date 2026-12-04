@@ -306,6 +306,7 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
     const host = window.location.hostname.toLowerCase();
     const isLocalHost =
       host === '100.76.165.88' ||
+      host.startsWith('100.') ||
       host === 'localhost' ||
       host === '127.0.0.1' ||
       host.startsWith('192.168.') ||

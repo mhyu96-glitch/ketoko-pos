@@ -336,7 +336,7 @@ class LanService {
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 1800);
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
 
       const payload = {
         ...trx,
@@ -363,6 +363,7 @@ class LanService {
 
       const result = await res.json();
       this.isOnlineWithServer = true;
+      this.markLanPushed([trx.id]);
       return {
         success: true,
         updatedStocks: result.updated_stocks || []
@@ -406,6 +407,78 @@ class LanService {
     }
   }
 
+  private getLanPushedSet(): Set<string> {
+    try {
+      const raw = localStorage.getItem('ketoko_lan_pushed_ids');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr.map(String));
+      }
+    } catch {}
+    return new Set();
+  }
+
+  private markLanPushed(ids: string[]): void {
+    try {
+      const set = this.getLanPushedSet();
+      for (const id of ids) {
+        if (id) set.add(String(id));
+      }
+      localStorage.setItem('ketoko_lan_pushed_ids', JSON.stringify(Array.from(set).slice(-600)));
+    } catch {}
+  }
+
+  /**
+   * Dorong otomatis seluruh transaksi lokal yang belum tersinkron ke PC Server LAN (:5858)
+   * agar nota kasir langsung masuk ke Dashboard Admin, TANPA menghapus antrean db.syncQueue
+   * milik Home Lab / Cloud (sehingga transaksi tetap otomatis tersinkron ke Home Lab saat online!).
+   */
+  public async pushPendingLocalTransactionsToLan(activeStoreId?: string): Promise<number> {
+    if (!this.isLanActive()) return 0;
+    try {
+      const storeFilter =
+        activeStoreId ||
+        (typeof window !== 'undefined' ? localStorage.getItem('ketoko_active_store_id') || '' : '');
+
+      const alreadyLanPushed = this.getLanPushedSet();
+      const pendingMap = new Map<string, Transaction>();
+
+      // 1. Ambil dari antrean syncQueue yang belum pernah dikirim ke LAN Server
+      const queueRows = await db.syncQueue.toArray().catch(() => []);
+      for (const q of queueRows) {
+        const tid = q?.payload?.id ? String(q.payload.id) : '';
+        if (tid && !alreadyLanPushed.has(tid)) {
+          if (!storeFilter || !q.payload.store_id || q.payload.store_id === storeFilter) {
+            pendingMap.set(tid, q.payload);
+          }
+        }
+      }
+
+      // 2. Ambil juga transaksi lokal terbaru yang belum tercatat di LAN Server (kecuali seed historis)
+      const recentLocal = await db.transactions.orderBy('created_at').reverse().limit(150).toArray().catch(() => []);
+      for (const t of recentLocal) {
+        const tid = String(t.id || '');
+        if (!tid || alreadyLanPushed.has(tid) || tid.startsWith('trx-evsa-') || tid.startsWith('trx-raffasya-')) continue;
+        if (storeFilter && t.store_id && t.store_id !== storeFilter) continue;
+        if (!pendingMap.has(tid)) {
+          pendingMap.set(tid, t);
+        }
+      }
+
+      const toPush = Array.from(pendingMap.values());
+      if (toPush.length === 0) return 0;
+
+      const res = await this.pushOfflineTransactions(toPush);
+      if (res.success && res.count > 0) {
+        // Tandai sudah sampai LAN Server SAJA; biarkan db.syncQueue & synced=false
+        // tetap utuh sampai Home Lab (:3006) / Cloud benar-benar menerima transaksinya!
+        this.markLanPushed(toPush.map((t) => String(t.id)));
+        return res.count;
+      }
+    } catch {}
+    return 0;
+  }
+
   /**
    * Listen Real-Time Stock Updates & Events dari Server via SSE
    */
@@ -436,6 +509,8 @@ class LanService {
       es.onopen = () => {
         this.isOnlineWithServer = true;
         window.dispatchEvent(new CustomEvent('ketoko_lan_status_changed', { detail: { connected: true } }));
+        // Otomatis dorong transaksi lokal tertunda ke PC Server begitu koneksi SSE terbuka!
+        this.pushPendingLocalTransactionsToLan().catch(() => {});
       };
 
       es.onerror = () => {
@@ -455,6 +530,12 @@ class LanService {
             );
           }
         } catch {}
+      });
+
+      es.addEventListener('batch_sync_completed', () => {
+        if (onTransactionCreated) {
+          onTransactionCreated(null);
+        }
       });
 
       es.addEventListener('transaction_created', (e: MessageEvent) => {

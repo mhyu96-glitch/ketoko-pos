@@ -1095,9 +1095,10 @@ export const App: React.FC = () => {
       const currentHostStore = resolveStoreFromCurrentHost();
       const activeStore = localStorage.getItem('ketoko_active_store_id') || currentHostStore.id;
 
-      // Always try to fetch transactions from central LAN server if accessible (ringan & cepat <10ms via gzip LAN)
+      // Always push pending local transactions first, then fetch latest from central LAN server (<10ms via gzip LAN)
       if (lanService.isLanActive()) {
         try {
+          await lanService.pushPendingLocalTransactionsToLan(activeStore);
           const centralTrx = await lanService.fetchCentralTransactions(100, undefined, activeStore);
           if (centralTrx && centralTrx.length > 0) {
             await db.transactions.bulkPut(centralTrx);
@@ -2162,7 +2163,8 @@ export const App: React.FC = () => {
       try {
         const lanRes = await lanService.submitTransaction(newTrx);
         if (lanRes && lanRes.success) {
-          newTrx.synced = true;
+          // Biarkan newTrx.synced tetap false sampai Home Lab / Cloud menerima transaksi
+          // (LAN Server sudah menandai ID ini via ketoko_lan_pushed_ids & SQLite lokal).
           if (lanRes.updatedStocks && lanRes.updatedStocks.length > 0) {
             lanUpdatedStocks = lanRes.updatedStocks;
             const stockMap = new Map(lanRes.updatedStocks.map(s => [s.id, s.stock]));
