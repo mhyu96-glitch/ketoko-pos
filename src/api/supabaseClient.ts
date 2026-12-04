@@ -46,6 +46,7 @@ export const TUMBUHMAKMUR_HOMELAB_KEY = 'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ
 const HOME_LAB_PUBLIC_SUBDOMAINS = new Set([
   'tumbuhmakmur.ketokopos.online',
   'evsagrosir.ketokopos.online',
+  'evsamarket.ketokopos.online',
   'raffasya.ketokopos.online'
 ]);
 
@@ -323,10 +324,14 @@ export function getSupabaseConfig(storeId?: string): SupabaseConfig & { clusterI
       (!queryStoreParam && Boolean(targetId && targetId.startsWith('store-koperasimsl')));
     const isEvsaTarget =
       host === 'evsagrosir.ketokopos.online' ||
+      host === 'evsamarket.ketokopos.online' ||
       queryStoreParam === 'evsa' ||
       queryStoreParam === 'evsagrosir' ||
       queryStoreParam === 'store-evsagrosir' ||
-      (!queryStoreParam && targetId === 'store-evsagrosir');
+      queryStoreParam === 'evsamarket' ||
+      queryStoreParam === 'evsa-market' ||
+      queryStoreParam === 'store-evsamarket' ||
+      (!queryStoreParam && (targetId === 'store-evsagrosir' || targetId === 'store-evsamarket'));
     const isRaffasyaTarget =
       host === 'raffasya.ketokopos.online' ||
       queryStoreParam === 'raffasya' ||

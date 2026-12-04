@@ -7,11 +7,21 @@ import {
   ShieldCheck, 
   UserCheck,
   Eye,
-  EyeOff
+  EyeOff,
+  Sun,
+  Sunset
 } from 'lucide-react';
 import { db } from '../db';
 import type { User } from '../types';
 import { resolveStoreFromCurrentHost, fetchStoresFromCloud } from '../services/storeRegistry';
+import {
+  detectShiftByTime,
+  getDefaultEvsaMarketUsers,
+  getShiftTimeRangeLabel,
+  loadShiftConfig,
+  setActiveShift,
+  type ShiftId
+} from '../utils/shiftConfig';
 
 interface LoginModalProps {
   isOpen?: boolean;
@@ -33,14 +43,67 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const passwordInputRef = React.useRef<HTMLInputElement>(null);
 
   const [currentStore, setCurrentStore] = useState(() => resolveStoreFromCurrentHost());
+  const [storeUsers, setStoreUsers] = useState<User[]>([]);
+  const [shiftConfig, setShiftConfig] = useState(() => loadShiftConfig(resolveStoreFromCurrentHost().id));
+  const [selectedShift, setSelectedShift] = useState<ShiftId>(() =>
+    detectShiftByTime(new Date(), loadShiftConfig(resolveStoreFromCurrentHost().id))
+  );
 
   useEffect(() => {
     fetchStoresFromCloud().then(() => {
-      setCurrentStore(resolveStoreFromCurrentHost());
+      const resolved = resolveStoreFromCurrentHost();
+      setCurrentStore(resolved);
+      const cfg = loadShiftConfig(resolved.id);
+      setShiftConfig(cfg);
+      setSelectedShift(detectShiftByTime(new Date(), cfg));
     });
   }, []);
 
   const isDefaultStore = currentStore.id === 'store-01' || currentStore.subdomain === 'tumbuhmakmur';
+  const isEvsaMarket = currentStore.id === 'store-evsamarket' || currentStore.subdomain === 'evsamarket';
+
+  // Muat daftar kasir dinamis dari db.users (untuk EVSA Market otomatis seed Tari, Vika, Ridho, Feni + Admin sekali saja agar editan Admin tidak pernah tertimpa!)
+  useEffect(() => {
+    let active = true;
+    const loadLoginUsers = async () => {
+      try {
+        if (isEvsaMarket) {
+          const seedKey = 'ketoko_evsamarket_users_seeded_v1';
+          if (localStorage.getItem(seedKey) !== '1') {
+            const defaults = getDefaultEvsaMarketUsers(currentStore.branchId || 'EVSA-02').map((u) => ({
+              ...u,
+              store_id: 'store-evsamarket'
+            }));
+            await db.users.bulkPut(defaults as any);
+            localStorage.setItem(seedKey, '1');
+          }
+        }
+        const all = await db.users.toArray();
+        if (!active) return;
+        const filtered = all.filter((u) => {
+          if (u.role === 'SUPERADMIN') return false;
+          if (isEvsaMarket) {
+            if (u.store_id && u.store_id !== 'store-evsamarket') return false;
+            if (!u.store_id && u.branch_id && u.branch_id !== 'EVSA-02' && u.branch_id !== (currentStore.branchId || 'EVSA-02')) return false;
+            if ((u.username || '').toLowerCase() === 'kasir' && all.some((x) => ['tari', 'vika', 'ridho', 'feni'].includes((x.username || '').toLowerCase()))) {
+              return false;
+            }
+            return true;
+          }
+          if (u.store_id && u.store_id !== currentStore.id) return false;
+          return true;
+        });
+        setStoreUsers(filtered);
+      } catch {}
+    };
+    loadLoginUsers();
+    const onUsersChanged = () => loadLoginUsers();
+    window.addEventListener('ketoko_users_updated', onUsersChanged);
+    return () => {
+      active = false;
+      window.removeEventListener('ketoko_users_updated', onUsersChanged);
+    };
+  }, [currentStore.id, currentStore.branchId, isEvsaMarket]);
 
   if (isOpen === false) return null;
 
@@ -89,7 +152,52 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           branch_id: currentStore.branchId || 'BR-01'
         };
         try { await db.users.put(superUser); } catch {}
+        setActiveShift(selectedShift, currentStore.id);
         onLoginSuccess(superUser);
+        return;
+      }
+
+      // 1b. Cek dulu akun tersimpan di db.users (agar kasir Tari / Vika / Ridho / Feni & hasil editan Admin di Pengaturan User selalu prioritas!)
+      let dbMatchedUser: User | undefined = await db.users.where('username').equalsIgnoreCase(cleanUser).first();
+      if (!dbMatchedUser) {
+        const allUsers = await db.users.toArray();
+        dbMatchedUser = allUsers.find(
+          (u) =>
+            (u.username && u.username.toLowerCase() === cleanUser.toLowerCase()) ||
+            (u.name && u.name.toLowerCase() === cleanUser.toLowerCase())
+        );
+      }
+      if (!dbMatchedUser) {
+        dbMatchedUser = await db.usersLocal.where('username').equalsIgnoreCase(cleanUser).first();
+      }
+
+      if (dbMatchedUser && dbMatchedUser.role !== 'SUPERADMIN') {
+        const savedPass = (dbMatchedUser as any).password;
+        const defaultPasswords = [
+          'kasir123',
+          'admin123',
+          '123456',
+          'kasir',
+          'admin',
+          '5858',
+          'evsa123',
+          'evsa',
+          'evsagrosir',
+          'evsamarket',
+          'borneoetam',
+          'raffasya',
+          'raffasya123',
+          'noor123',
+          'suciawati123',
+          'tumbuhmakmur',
+          cleanUser.toLowerCase()
+        ];
+        const passOk = savedPass ? savedPass === cleanPass : defaultPasswords.includes(cleanPass.toLowerCase());
+        if (!passOk) {
+          throw new Error('Kata sandi salah! Masukkan password akun ' + dbMatchedUser.name);
+        }
+        setActiveShift(selectedShift, currentStore.id);
+        onLoginSuccess(dbMatchedUser);
         return;
       }
 
@@ -124,13 +232,24 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           branch_id: currentStore.branchId || 'BR-01'
         };
         try { await db.users.put(ownerUser); } catch {}
+        setActiveShift(selectedShift, currentStore.id);
         onLoginSuccess(ownerUser);
         return;
       }
 
-      // 3. Akun Kasir (noor / kasir)
-      if (cleanUser.toLowerCase() === 'noor' || cleanUser.toLowerCase() === 'kasir') {
-        const validKasirPass = ['kasir123', '123456', 'noor123', 'kasir', '5858', 'borneoetam', 'evsagrosir', 'evsa123', 'evsa', 'raffasya', 'raffasya123'];
+      // 3. Akun Kasir (noor / kasir / tari / vika / ridho / feni)
+      const defaultCashierNames: Record<string, string> = {
+        tari: 'Tari',
+        vika: 'Vika',
+        ridho: 'Ridho',
+        feni: 'Feni'
+      };
+      if (
+        cleanUser.toLowerCase() === 'noor' ||
+        cleanUser.toLowerCase() === 'kasir' ||
+        (isEvsaMarket && Boolean(defaultCashierNames[cleanUser.toLowerCase()]))
+      ) {
+        const validKasirPass = ['kasir123', '123456', 'noor123', 'kasir', '5858', 'borneoetam', 'evsagrosir', 'evsamarket', 'evsa123', 'evsa', 'raffasya', 'raffasya123', cleanUser.toLowerCase()];
         let matched = validKasirPass.includes(cleanPass.toLowerCase());
 
         const existingInDb = await db.users.where('username').equalsIgnoreCase(cleanUser).first();
@@ -142,14 +261,21 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           throw new Error('Kata sandi kasir salah! Masukkan password akun ' + cleanUser);
         }
 
+        const matchedDefaultName = defaultCashierNames[cleanUser.toLowerCase()];
         const cashierUser: User = {
-          id: 'usr-002',
-          username: cleanUser,
-          name: isDefaultStore ? 'Noor Afifah' : (currentStore.cashierUser?.replace(/ \(.*\)/, '') || `Kasir ${currentStore.name}`),
+          id: matchedDefaultName ? `usr-evsam-${cleanUser.toLowerCase()}` : 'usr-002',
+          username: cleanUser.toLowerCase(),
+          name: matchedDefaultName
+            ? matchedDefaultName
+            : isDefaultStore
+              ? 'Noor Afifah'
+              : (currentStore.cashierUser?.replace(/ \(.*\)/, '') || `Kasir ${currentStore.name}`),
           role: 'CASHIER',
-          branch_id: currentStore.branchId || 'BR-01'
+          branch_id: currentStore.branchId || 'BR-01',
+          store_id: currentStore.id
         };
         try { await db.users.put(cashierUser); } catch {}
+        setActiveShift(selectedShift, currentStore.id);
         onLoginSuccess(cashierUser);
         return;
       }
@@ -164,6 +290,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         if ((user as any).password && (user as any).password !== cleanPass) {
           throw new Error('Kata sandi salah!');
         }
+        setActiveShift(selectedShift, currentStore.id);
         onLoginSuccess(user);
         return;
       }
@@ -365,65 +492,169 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           </div>
         )}
 
+        {/* Pilihan Shift Pagi / Shift Sore */}
+        <div className="mb-4 space-y-1.5">
+          <div className="text-[11px] font-bold text-[#8a6b53] uppercase tracking-wider text-center">
+            Jadwal Shift Aktif:
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setSelectedShift('PAGI')}
+              className={`px-3 py-2 rounded-xl border text-left transition-all flex items-center space-x-2 ${
+                selectedShift === 'PAGI'
+                  ? 'border-amber-500 bg-amber-50/90 ring-2 ring-amber-400/30 text-amber-950'
+                  : 'border-[#ddc3aa] bg-white hover:bg-[#f5ebe0] text-[#5c3c26]'
+              }`}
+            >
+              <Sun className={`w-4 h-4 shrink-0 ${selectedShift === 'PAGI' ? 'text-amber-600' : 'text-[#8a6b53]'}`} />
+              <div className="min-w-0">
+                <div className="font-extrabold text-xs leading-tight">{shiftConfig.pagiLabel}</div>
+                <div className="text-[10px] font-mono opacity-80">{getShiftTimeRangeLabel('PAGI', shiftConfig)}</div>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedShift('SORE')}
+              className={`px-3 py-2 rounded-xl border text-left transition-all flex items-center space-x-2 ${
+                selectedShift === 'SORE'
+                  ? 'border-indigo-500 bg-indigo-50/90 ring-2 ring-indigo-400/30 text-indigo-950'
+                  : 'border-[#ddc3aa] bg-white hover:bg-[#f5ebe0] text-[#5c3c26]'
+              }`}
+            >
+              <Sunset className={`w-4 h-4 shrink-0 ${selectedShift === 'SORE' ? 'text-indigo-600' : 'text-[#8a6b53]'}`} />
+              <div className="min-w-0">
+                <div className="font-extrabold text-xs leading-tight">{shiftConfig.soreLabel}</div>
+                <div className="text-[10px] font-mono opacity-80">{getShiftTimeRangeLabel('SORE', shiftConfig)}</div>
+              </div>
+            </button>
+          </div>
+        </div>
+
         {/* Quick Role Selection Buttons */}
         <div className="mb-5 space-y-2">
           <div className="text-[11px] font-bold text-[#8a6b53] uppercase tracking-wider text-center">
             Pilih Akun Petugas:
           </div>
-          
-          <div className="grid grid-cols-2 gap-2.5">
-            {/* Kasir Quick Button */}
-            <button
-              type="button"
-              onClick={() => handleSelectQuickAccount(isDefaultStore ? 'noor' : 'kasir')}
-              className={`p-3 rounded-2xl border text-left transition-all group flex flex-col justify-between shadow-2xs ${
-                username === (isDefaultStore ? 'noor' : 'kasir') 
-                  ? 'border-[#96633b] bg-[#faebd7]/70 ring-2 ring-[#96633b]/30' 
-                  : 'border-[#ddc3aa] bg-white hover:bg-[#f5ebe0]'
-              }`}
-            >
-              <div className="flex items-center justify-between mb-1">
-                <div className="p-1 rounded-lg bg-[#96633b] text-white">
-                  <UserCheck className="w-4 h-4" />
-                </div>
-                <span className="text-[9px] font-extrabold bg-[#faebd7] text-[#96633b] px-1.5 py-0.5 rounded border border-[#eed7c4]">
-                  KASIR
-                </span>
-              </div>
-              <div>
-                <div className="font-bold text-xs text-[#3d2617] truncate">
-                  {isDefaultStore ? 'Noor Afifah' : (currentStore.cashierUser?.replace(/ \(.*\)/, '') || `Kasir ${currentStore.name}`)}
-                </div>
-                <div className="text-[10px] text-[#96633b] leading-tight">Kasir • Operator POS</div>
-              </div>
-            </button>
 
-            {/* Admin Quick Button */}
-            <button
-              type="button"
-              onClick={() => handleSelectQuickAccount(isDefaultStore ? 'suciawati' : (currentStore.ownerName ? currentStore.ownerName.toLowerCase().split(' ')[0] : 'admin'))}
-              className={`p-3 rounded-2xl border text-left transition-all group flex flex-col justify-between shadow-2xs ${
-                username === (isDefaultStore ? 'suciawati' : (currentStore.ownerName ? currentStore.ownerName.toLowerCase().split(' ')[0] : 'admin')) || username === 'admin'
-                  ? 'border-[#83532e] bg-[#faebd7]/70 ring-2 ring-[#83532e]/30' 
-                  : 'border-[#ddc3aa] bg-white hover:bg-[#f5ebe0]'
-              }`}
-            >
-              <div className="flex items-center justify-between mb-1">
-                <div className="p-1 rounded-lg bg-[#83532e] text-amber-200">
-                  <ShieldCheck className="w-4 h-4" />
+          {isEvsaMarket || storeUsers.filter((u) => u.role === 'CASHIER').length > 1 ? (
+            <div className="space-y-2">
+              <div className="grid grid-cols-2 gap-2">
+                {(storeUsers.filter((u) => u.role === 'CASHIER').length > 0
+                  ? storeUsers.filter((u) => u.role === 'CASHIER')
+                  : getDefaultEvsaMarketUsers(currentStore.branchId || 'EVSA-02').filter((u) => u.role === 'CASHIER')
+                ).map((u) => {
+                  const uname = (u.username || u.name.toLowerCase().replace(/\s+/g, '')).toLowerCase();
+                  const isSelected = username.toLowerCase() === uname;
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => handleSelectQuickAccount(uname)}
+                      className={`p-2.5 rounded-2xl border text-left transition-all flex items-center justify-between shadow-2xs ${
+                        isSelected
+                          ? 'border-[#96633b] bg-[#faebd7]/70 ring-2 ring-[#96633b]/30'
+                          : 'border-[#ddc3aa] bg-white hover:bg-[#f5ebe0]'
+                      }`}
+                    >
+                      <div className="flex items-center space-x-2 min-w-0">
+                        <div className="p-1.5 rounded-lg bg-[#96633b] text-white shrink-0">
+                          <UserCheck className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-bold text-xs text-[#3d2617] truncate">{u.name}</div>
+                          <div className="text-[10px] text-[#96633b] font-mono truncate">@{uname}</div>
+                        </div>
+                      </div>
+                      <span className="text-[9px] font-extrabold bg-[#faebd7] text-[#96633b] px-1.5 py-0.5 rounded border border-[#eed7c4] shrink-0">
+                        KASIR
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Admin Button */}
+              <button
+                type="button"
+                onClick={() => handleSelectQuickAccount('admin')}
+                className={`w-full p-2.5 rounded-2xl border text-left transition-all flex items-center justify-between shadow-2xs ${
+                  username.toLowerCase() === 'admin'
+                    ? 'border-[#83532e] bg-[#faebd7]/70 ring-2 ring-[#83532e]/30'
+                    : 'border-[#ddc3aa] bg-white hover:bg-[#f5ebe0]'
+                }`}
+              >
+                <div className="flex items-center space-x-2 min-w-0">
+                  <div className="p-1.5 rounded-lg bg-[#83532e] text-amber-200 shrink-0">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-xs text-[#3d2617] truncate">
+                      {currentStore.ownerName || 'Admin Toko'}
+                    </div>
+                    <div className="text-[10px] text-[#96633b] leading-tight">Owner • Edit Kasir, Shift & Laporan</div>
+                  </div>
                 </div>
-                <span className="text-[9px] font-extrabold bg-[#83532e] text-amber-200 px-1.5 py-0.5 rounded">
+                <span className="text-[9px] font-extrabold bg-[#83532e] text-amber-200 px-2 py-0.5 rounded shrink-0">
                   ADMIN
                 </span>
-              </div>
-              <div>
-                <div className="font-bold text-xs text-[#3d2617] truncate">
-                  {isDefaultStore ? 'suciawati Ramadhani' : (currentStore.ownerName || 'Admin Toko')}
+              </button>
+            </div>
+          ) : (
+            <div className="grid grid-cols-2 gap-2.5">
+              {/* Kasir Quick Button */}
+              <button
+                type="button"
+                onClick={() => handleSelectQuickAccount(isDefaultStore ? 'noor' : 'kasir')}
+                className={`p-3 rounded-2xl border text-left transition-all group flex flex-col justify-between shadow-2xs ${
+                  username === (isDefaultStore ? 'noor' : 'kasir') 
+                    ? 'border-[#96633b] bg-[#faebd7]/70 ring-2 ring-[#96633b]/30' 
+                    : 'border-[#ddc3aa] bg-white hover:bg-[#f5ebe0]'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <div className="p-1 rounded-lg bg-[#96633b] text-white">
+                    <UserCheck className="w-4 h-4" />
+                  </div>
+                  <span className="text-[9px] font-extrabold bg-[#faebd7] text-[#96633b] px-1.5 py-0.5 rounded border border-[#eed7c4]">
+                    KASIR
+                  </span>
                 </div>
-                <div className="text-[10px] text-[#96633b] leading-tight">Owner Toko • Admin</div>
-              </div>
-            </button>
-          </div>
+                <div>
+                  <div className="font-bold text-xs text-[#3d2617] truncate">
+                    {isDefaultStore ? 'Noor Afifah' : (currentStore.cashierUser?.replace(/ \(.*\)/, '') || `Kasir ${currentStore.name}`)}
+                  </div>
+                  <div className="text-[10px] text-[#96633b] leading-tight">Kasir • Operator POS</div>
+                </div>
+              </button>
+
+              {/* Admin Quick Button */}
+              <button
+                type="button"
+                onClick={() => handleSelectQuickAccount(isDefaultStore ? 'suciawati' : (currentStore.ownerName ? currentStore.ownerName.toLowerCase().split(' ')[0] : 'admin'))}
+                className={`p-3 rounded-2xl border text-left transition-all group flex flex-col justify-between shadow-2xs ${
+                  username === (isDefaultStore ? 'suciawati' : (currentStore.ownerName ? currentStore.ownerName.toLowerCase().split(' ')[0] : 'admin')) || username === 'admin'
+                    ? 'border-[#83532e] bg-[#faebd7]/70 ring-2 ring-[#83532e]/30' 
+                    : 'border-[#ddc3aa] bg-white hover:bg-[#f5ebe0]'
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <div className="p-1 rounded-lg bg-[#83532e] text-amber-200">
+                    <ShieldCheck className="w-4 h-4" />
+                  </div>
+                  <span className="text-[9px] font-extrabold bg-[#83532e] text-amber-200 px-1.5 py-0.5 rounded">
+                    ADMIN
+                  </span>
+                </div>
+                <div>
+                  <div className="font-bold text-xs text-[#3d2617] truncate">
+                    {isDefaultStore ? 'suciawati Ramadhani' : (currentStore.ownerName || 'Admin Toko')}
+                  </div>
+                  <div className="text-[10px] text-[#96633b] leading-tight">Owner Toko • Admin</div>
+                </div>
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="relative my-4">

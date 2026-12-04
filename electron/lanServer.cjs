@@ -20,7 +20,7 @@ const HOMELAB_API_KEY =
   process.env.KETOKO_HOMELAB_KEY ||
   'eyJhbGciOiAiSFMyNTYiLCAidHlwIjogIkpXVCJ9.eyJyb2xlIjogImFub24iLCAiaWF0IjogMTc5NjE4MTQ1MiwgImV4cCI6IDIxMTE1NDE0NTJ9.6jjdYjPjMHDdPDRjy0p4VY4AAMl27c4H79znV0NlKrQ';
 // Hanya toko di cluster Home Lab utama (:3006); Koperasi PT. MSL (:3007/Cloud) tetap terisolasi penuh
-const HOMELAB_ALLOWED_STORES = new Set(['store-evsagrosir', 'store-01', 'store-raffasya']);
+const HOMELAB_ALLOWED_STORES = new Set(['store-evsagrosir', 'store-evsamarket', 'store-01', 'store-raffasya']);
 
 const homeLabSyncState = {
   url: HOMELAB_API_URL,
@@ -106,6 +106,7 @@ async function syncPendingTransactionsToHomeLab() {
         SELECT * FROM transactions
         WHERE COALESCE(cloud_synced, 0) = 0
           AND id NOT LIKE 'trx-evsa-%'
+          AND id NOT LIKE 'trx-evsam-%'
           AND id NOT LIKE 'trx-raffasya-%'
         ORDER BY created_at ASC
         LIMIT 50
@@ -466,7 +467,7 @@ function initCentralDatabase(dataDir) {
     }
     if (!trxCols.includes('cloud_synced')) {
       sqliteDb.exec("ALTER TABLE transactions ADD COLUMN cloud_synced INTEGER DEFAULT 0;");
-      sqliteDb.exec("UPDATE transactions SET cloud_synced = 1 WHERE id LIKE 'trx-evsa-%' OR id LIKE 'trx-raffasya-%';");
+      sqliteDb.exec("UPDATE transactions SET cloud_synced = 1 WHERE id LIKE 'trx-evsa-%' OR id LIKE 'trx-evsam-%' OR id LIKE 'trx-raffasya-%';");
     }
   } catch (migErr) {
     console.warn('[LAN Server] Migration notice on transactions table:', migErr.message);
@@ -629,50 +630,72 @@ function initCentralDatabase(dataDir) {
     );
   `);
 
-  // Inisialisasi Profil Toko Default jika kosong
+  // Inisialisasi Profil Toko Default jika kosong (mendukung KETOKO_SEED_STORE=evsamarket | evsagrosir)
+  const seedStoreEnv = String(process.env.KETOKO_SEED_STORE || '').trim().toLowerCase();
+  const isEvsaMarketSeed = seedStoreEnv === 'evsamarket' || seedStoreEnv === 'store-evsamarket';
   const checkProfile = sqliteDb.prepare("SELECT value_json FROM store_profile WHERE key = 'profile'").get();
   if (!checkProfile) {
-    const defaultProfile = {
-      name: 'CV. Tumbuh Makmur Air Conindo',
-      branch_name: 'Cabang Samarinda',
-      tagline: 'Solusi Pendingin Ruangan & Elektronik Terpercaya',
-      address: 'Jl. P Antasari No.106, Air Putih, Kec. Samarinda Ulu, Kota Samarinda, Kalimantan Timur 75243',
-      phone: '0811 5121 215',
-      footer_message: 'Terima kasih telah berbelanja di CV. Tumbuh Makmur Air Conindo!',
-      logo_base64: '',
-      npwp: '01.234.567.8-721.000'
-    };
+    const defaultProfile = isEvsaMarketSeed
+      ? {
+          name: 'TOKO EVSA MARKET',
+          branch_name: 'Kota Bangun (EVSA-02)',
+          tagline: 'Minimarket & Kebutuhan Harian Lengkap',
+          address: 'Jln. K.H. Dewantara No.60 Rt.11, Kota Bangun Ulu, Kec. Kota Bangun',
+          phone: '0821 5757 3131',
+          footer_message: 'Terima kasih telah berbelanja di Toko Evsa Market!',
+          logo_base64: '',
+          npwp: ''
+        }
+      : {
+          name: 'CV. Tumbuh Makmur Air Conindo',
+          branch_name: 'Cabang Samarinda',
+          tagline: 'Solusi Pendingin Ruangan & Elektronik Terpercaya',
+          address: 'Jl. P Antasari No.106, Air Putih, Kec. Samarinda Ulu, Kota Samarinda, Kalimantan Timur 75243',
+          phone: '0811 5121 215',
+          footer_message: 'Terima kasih telah berbelanja di CV. Tumbuh Makmur Air Conindo!',
+          logo_base64: '',
+          npwp: '01.234.567.8-721.000'
+        };
     sqliteDb.prepare("INSERT INTO store_profile (key, value_json) VALUES ('profile', ?)").run(JSON.stringify(defaultProfile));
   }
 
-  // Jika produk masih kosong, muat seed data dari products.json jika tersedia
+  // Jika produk masih kosong, muat seed data sesuai KETOKO_SEED_STORE (evsamarket / evsagrosir / default)
   const prodCount = sqliteDb.prepare('SELECT COUNT(*) as count FROM products').get().count;
   if (prodCount === 0) {
     try {
-      const candidates = [
-        path.join(__dirname, '../dist/data/evsagrosir_products.json'),
-        path.join(process.cwd(), 'dist/data/evsagrosir_products.json'),
-        path.join(__dirname, '../public/data/products.json'),
-        path.join(__dirname, '../dist/data/products.json'),
-        path.join(process.cwd(), 'public/data/products.json'),
-        path.join(process.cwd(), 'dist/data/products.json')
-      ];
+      const candidates = isEvsaMarketSeed
+        ? [
+            path.join(__dirname, '../dist/data/evsamarket_products.json'),
+            path.join(process.cwd(), 'dist/data/evsamarket_products.json'),
+            path.join(__dirname, '../public/data/evsamarket_products.json'),
+            path.join(process.cwd(), 'public/data/evsamarket_products.json')
+          ]
+        : [
+            path.join(__dirname, '../dist/data/evsagrosir_products.json'),
+            path.join(process.cwd(), 'dist/data/evsagrosir_products.json'),
+            path.join(__dirname, '../public/data/products.json'),
+            path.join(__dirname, '../dist/data/products.json'),
+            path.join(process.cwd(), 'public/data/products.json'),
+            path.join(process.cwd(), 'dist/data/products.json')
+          ];
       let seedFile = candidates.find(f => fs.existsSync(f));
       if (seedFile) {
         const raw = fs.readFileSync(seedFile, 'utf-8');
         const prods = JSON.parse(raw);
         if (Array.isArray(prods) && prods.length > 0) {
-          console.log(`[LAN Server] Mengimpor ${prods.length} produk awal ke SQLite terpusat...`);
+          console.log(`[LAN Server] Mengimpor ${prods.length} produk awal dari ${path.basename(seedFile)} ke SQLite terpusat...`);
           sqliteDb.exec('BEGIN TRANSACTION;');
           const insertStmt = sqliteDb.prepare(`
             INSERT OR REPLACE INTO products (
-              id, barcode, name, category, buy_price, retail_price, 
-              wholesale_price, min_wholesale_qty, stock, unit, rack_location, min_stock_alert, image_url, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              id, store_id, barcode, name, category, buy_price, retail_price,
+              wholesale_price, min_wholesale_qty, stock, unit, unit_conversions_json, rack_location, min_stock_alert, image_url, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           `);
+          const fallbackStoreId = isEvsaMarketSeed ? 'store-evsamarket' : 'store-evsagrosir';
           for (const p of prods) {
             insertStmt.run(
               p.id || `BRG-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              p.store_id || fallbackStoreId,
               p.barcode || '',
               p.name || 'Produk',
               p.category || 'Umum',
@@ -682,6 +705,7 @@ function initCentralDatabase(dataDir) {
               Number(p.min_wholesale_qty) || 1,
               Number(p.stock) || 0,
               p.unit || 'Pcs',
+              Array.isArray(p.unit_conversions) && p.unit_conversions.length > 0 ? JSON.stringify(p.unit_conversions) : null,
               p.rack_location || '',
               Number(p.min_stock_alert) || 5,
               p.image_url || '',
@@ -786,7 +810,7 @@ function handleHttpRequest(req, res) {
     let pendingHomeLab = 0;
     try {
       pendingHomeLab = sqliteDb
-        .prepare("SELECT COUNT(*) as count FROM transactions WHERE COALESCE(cloud_synced, 0) = 0 AND id NOT LIKE 'trx-evsa-%' AND id NOT LIKE 'trx-raffasya-%'")
+        .prepare("SELECT COUNT(*) as count FROM transactions WHERE COALESCE(cloud_synced, 0) = 0 AND id NOT LIKE 'trx-evsa-%' AND id NOT LIKE 'trx-evsam-%' AND id NOT LIKE 'trx-raffasya-%'")
         .get().count;
     } catch {}
     const profileRow = sqliteDb.prepare("SELECT value_json FROM store_profile WHERE key = 'profile'").get();

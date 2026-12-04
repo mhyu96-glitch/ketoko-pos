@@ -43,6 +43,14 @@ import {
 } from '../utils/customerAccess';
 import type { MemberBlockedState } from '../hooks/useCart';
 import { MemberTopUpModal } from './MemberTopUpModal';
+import {
+  getActiveShift,
+  getShiftDisplayLabel,
+  getShiftTimeRangeLabel,
+  loadShiftConfig,
+  setActiveShift,
+  type ShiftId
+} from '../utils/shiftConfig';
 
 interface HeldCart {
   id: string;
@@ -98,6 +106,7 @@ interface PosCashierViewProps {
   isPaymentProcessing?: boolean;
   onOpenMemberModal?: () => void;
   onOpenDirectInvoice?: () => void;
+  cashierName?: string;
 }
 
 // Isolated Self-Updating Live Digital Clock (Prevents whole page re-render every second)
@@ -279,7 +288,8 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
   isTouchscreenMode = false,
   isPaymentProcessing = false,
   onOpenMemberModal,
-  onOpenDirectInvoice
+  onOpenDirectInvoice,
+  cashierName = 'Kasir'
 }) => {
   const lastQuickClickRef = useRef<number>(0);
   // Quick cash tender input state
@@ -307,6 +317,31 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
   const [customDate, setCustomDate] = useState<string>(''); // format YYYY-MM-DDTHH:mm or empty
   const [isBackdateModalOpen, setIsBackdateModalOpen] = useState(false);
   const [tempCustomDate, setTempCustomDate] = useState<string>('');
+
+  // Live Active Shift (Shift Pagi / Shift Sore)
+  const resolvedShiftStoreId = activeStoreId || getCurrentActiveStoreId();
+  const [shiftCfg, setShiftCfg] = useState(() => loadShiftConfig(resolvedShiftStoreId));
+  const [activeShift, setActiveShiftState] = useState<ShiftId>(() => getActiveShift(resolvedShiftStoreId));
+
+  useEffect(() => {
+    const refreshShift = () => {
+      const sid = activeStoreId || getCurrentActiveStoreId();
+      setShiftCfg(loadShiftConfig(sid));
+      setActiveShiftState(getActiveShift(sid));
+    };
+    refreshShift();
+    window.addEventListener('ketoko_active_shift_changed', refreshShift);
+    window.addEventListener('ketoko_shift_config_changed', refreshShift);
+    return () => {
+      window.removeEventListener('ketoko_active_shift_changed', refreshShift);
+      window.removeEventListener('ketoko_shift_config_changed', refreshShift);
+    };
+  }, [activeStoreId]);
+
+  const handleSwitchShift = (nextShift: ShiftId) => {
+    setActiveShift(nextShift, activeStoreId || getCurrentActiveStoreId());
+    setActiveShiftState(nextShift);
+  };
 
   const handleOpenBackdateModal = () => {
     if (customDate) {
@@ -1847,17 +1882,51 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                     <div className={`p-2.5 rounded-xl border flex flex-col space-y-1 text-xs shadow-2xs ${
                       customDate ? 'bg-amber-50/90 border-amber-300 ring-1 ring-amber-400/30' : 'bg-white border-[#e4d5c7]'
                     }`}>
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center space-x-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2 min-w-0">
                           <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${customDate ? 'bg-amber-500 animate-ping' : 'bg-emerald-500 animate-ping'}`} />
-                          <div>
-                            <div className="font-extrabold text-[#332219] text-xs">Kasir 01 • Shift Pagi</div>
-                            <div className="text-[10px] text-[#8a6b53]">
-                              {customDate ? '⚠️ Mode Backdate Aktif' : 'Supermarket POS Active'}
+                          <div className="min-w-0">
+                            <div className="font-extrabold text-[#332219] text-xs truncate">
+                              {cashierName} • {getShiftDisplayLabel(activeShift, shiftCfg)}
+                            </div>
+                            <div className="text-[10px] text-[#8a6b53] flex items-center gap-1.5">
+                              <span>
+                                {customDate
+                                  ? '⚠️ Mode Backdate Aktif'
+                                  : `Jam ${getShiftTimeRangeLabel(activeShift, shiftCfg)}`}
+                              </span>
                             </div>
                           </div>
                         </div>
-                        <LiveDigitalClock />
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="inline-flex rounded-lg border border-[#dfcebe] bg-[#f5ebe0] p-0.5 text-[10px] font-extrabold">
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchShift('PAGI')}
+                              className={`px-1.5 py-0.5 rounded-md transition-all cursor-pointer ${
+                                activeShift === 'PAGI'
+                                  ? 'bg-amber-600 text-white shadow-2xs'
+                                  : 'text-[#6c4b36] hover:text-[#332219]'
+                              }`}
+                              title={`${shiftCfg.pagiLabel} (${shiftCfg.pagiStart}–${shiftCfg.pagiEnd})`}
+                            >
+                              Pagi
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleSwitchShift('SORE')}
+                              className={`px-1.5 py-0.5 rounded-md transition-all cursor-pointer ${
+                                activeShift === 'SORE'
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'text-[#6c4b36] hover:text-[#332219]'
+                              }`}
+                              title={`${shiftCfg.soreLabel} (${shiftCfg.soreStart}–${shiftCfg.soreEnd})`}
+                            >
+                              Sore
+                            </button>
+                          </div>
+                          <LiveDigitalClock />
+                        </div>
                       </div>
 
                       {customDate && (

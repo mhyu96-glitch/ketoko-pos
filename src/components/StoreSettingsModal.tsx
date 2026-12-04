@@ -27,8 +27,14 @@ import {
   FolderOpen,
   ShieldCheck,
   Clock,
-  RefreshCw
+  RefreshCw,
+  Pencil
 } from 'lucide-react';
+import {
+  loadShiftConfig,
+  saveShiftConfig,
+  type ShiftScheduleConfig
+} from '../utils/shiftConfig';
 import { db } from '../db';
 import type { User, Product, StoreProfile } from '../types';
 import { useTheme, type ThemeCategory } from '../context/ThemeContext';
@@ -115,10 +121,15 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
   // Users State
   const [users, setUsers] = useState<User[]>([]);
   const [isAddingUser, setIsAddingUser] = useState(false);
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [newUserName, setNewUserName] = useState('');
   const [newUserUsername, setNewUserUsername] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('');
   const [newUserRole, setNewUserRole] = useState<'ADMIN' | 'CASHIER'>('CASHIER');
+
+  // Shift Pagi & Sore Config State
+  const [shiftConfig, setShiftConfig] = useState<ShiftScheduleConfig>(() => loadShiftConfig(getCurrentActiveStoreId()));
+  const [shiftSavedNotice, setShiftSavedNotice] = useState(false);
 
   // CSV & Backup Notifications
   const [csvStatus, setCsvStatus] = useState<string | null>(null);
@@ -144,6 +155,7 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
       const currentSid = getCurrentActiveStoreId();
       setTerminalStoreId(currentSid);
       setRegisteredStores(getStoredStores());
+      setShiftConfig(loadShiftConfig(currentSid));
       loadUsers();
       refreshFolderBackupStatus(currentSid);
     }
@@ -559,28 +571,55 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
     }
   };
 
-  // Add New User
+  // Save Shift Schedule Config
+  const handleSaveShiftConfig = (e: React.FormEvent) => {
+    e.preventDefault();
+    const sid = getCurrentActiveStoreId();
+    saveShiftConfig(sid, shiftConfig);
+    setShiftSavedNotice(true);
+    setTimeout(() => setShiftSavedNotice(false), 3000);
+  };
+
+  // Start Editing Existing User
+  const handleStartEditUser = (u: User) => {
+    setEditingUserId(u.id);
+    setNewUserName(u.name || '');
+    setNewUserUsername(u.username || u.name.toLowerCase().replace(/\s+/g, ''));
+    setNewUserPassword(u.password || '');
+    setNewUserRole(u.role === 'ADMIN' || u.role === 'MANAGER' ? 'ADMIN' : 'CASHIER');
+    setIsAddingUser(true);
+  };
+
+  // Add or Update User
   const handleSaveUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUserName.trim() || !newUserUsername.trim()) return;
 
     try {
-      const newUser: User = {
-        id: `usr-${Date.now().toString().slice(-4)}`,
+      const hostStore = resolveStoreFromCurrentHost();
+      const activeSid = getCurrentActiveStoreId();
+      const existing = editingUserId ? await db.users.get(editingUserId) : undefined;
+      const cleanPass = newUserPassword.trim();
+      const userRecord: User = {
+        id: editingUserId || `usr-${Date.now().toString().slice(-6)}`,
         name: newUserName.trim(),
         username: newUserUsername.trim().toLowerCase(),
         role: newUserRole,
-        branch_id: 'BR-01'
+        branch_id: existing?.branch_id || hostStore.branchId || 'BR-01',
+        store_id: existing?.store_id || activeSid,
+        ...(cleanPass ? { password: cleanPass } : (existing?.password ? { password: existing.password } : {}))
       };
 
-      await db.users.put(newUser);
+      await db.users.put(userRecord);
       setIsAddingUser(false);
+      setEditingUserId(null);
       setNewUserName('');
       setNewUserUsername('');
       setNewUserPassword('');
+      window.dispatchEvent(new CustomEvent('ketoko_users_updated'));
       loadUsers();
     } catch (err: any) {
-      alert('Gagal menambah user: ' + err.message);
+      alert('Gagal menyimpan user: ' + err.message);
     }
   };
 
@@ -588,6 +627,7 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
   const handleDeleteUser = async (userId: string) => {
     if (window.confirm('Hapus akun user ini?')) {
       await db.users.delete(userId);
+      window.dispatchEvent(new CustomEvent('ketoko_users_updated'));
       loadUsers();
     }
   };
@@ -1603,19 +1643,99 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
             </div>
           )}
 
-          {/* TAB 5: MANAJEMEN USER */}
+          {/* TAB 5: MANAJEMEN USER & JADWAL SHIFT */}
           {activeTab === 'users' && (
             <div className="space-y-4 animate-fadeIn">
+
+              {/* Pengaturan Jadwal Shift Pagi & Shift Sore */}
+              <form onSubmit={handleSaveShiftConfig} className="p-4 sm:p-5 bg-white border border-[#e5d0be] rounded-3xl shadow-xs space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f2e5d8] pb-2">
+                  <div className="flex items-center space-x-2">
+                    <Clock className="w-4 h-4 text-[#96633b]" />
+                    <h4 className="font-extrabold text-sm text-[#3d2617]">Pengaturan Jam Shift Pagi & Shift Sore</h4>
+                  </div>
+                  {shiftSavedNotice && (
+                    <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+                      ✓ Jadwal Shift Disimpan
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="p-3 rounded-2xl bg-[#fffbf2] border border-amber-200/80 space-y-2">
+                    <div className="font-extrabold text-amber-900 flex items-center justify-between">
+                      <span>☀️ Shift Pagi</span>
+                      <span className="font-mono text-[11px] text-amber-700">{shiftConfig.pagiStart} – {shiftConfig.pagiEnd}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-[#8a6b53] block mb-0.5">Jam Mulai</label>
+                        <input
+                          type="time"
+                          value={shiftConfig.pagiStart}
+                          onChange={(e) => setShiftConfig((prev) => ({ ...prev, pagiStart: e.target.value }))}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-[#ddc3aa] bg-white font-mono font-bold text-[#3d2617]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-[#8a6b53] block mb-0.5">Jam Selesai</label>
+                        <input
+                          type="time"
+                          value={shiftConfig.pagiEnd}
+                          onChange={(e) => setShiftConfig((prev) => ({ ...prev, pagiEnd: e.target.value }))}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-[#ddc3aa] bg-white font-mono font-bold text-[#3d2617]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-[#f7f4ff] border border-indigo-200/80 space-y-2">
+                    <div className="font-extrabold text-indigo-900 flex items-center justify-between">
+                      <span>🌇 Shift Sore</span>
+                      <span className="font-mono text-[11px] text-indigo-700">{shiftConfig.soreStart} – {shiftConfig.soreEnd}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-bold text-[#8a6b53] block mb-0.5">Jam Mulai</label>
+                        <input
+                          type="time"
+                          value={shiftConfig.soreStart}
+                          onChange={(e) => setShiftConfig((prev) => ({ ...prev, soreStart: e.target.value }))}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-[#ddc3aa] bg-white font-mono font-bold text-[#3d2617]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-bold text-[#8a6b53] block mb-0.5">Jam Selesai</label>
+                        <input
+                          type="time"
+                          value={shiftConfig.soreEnd}
+                          onChange={(e) => setShiftConfig((prev) => ({ ...prev, soreEnd: e.target.value }))}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-[#ddc3aa] bg-white font-mono font-bold text-[#3d2617]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="submit"
+                    className="px-4 py-1.5 bg-[#96633b] hover:bg-[#83532e] text-white rounded-xl text-xs font-bold shadow-xs transition-all"
+                  >
+                    Simpan Jam Shift
+                  </button>
+                </div>
+              </form>
               
-              {/* Add User Form Drawer */}
+              {/* Add / Edit User Form Drawer */}
               {isAddingUser && (
                 <div className="p-5 bg-[#fcf5ed] border border-[#eed7c4] rounded-3xl space-y-4 animate-fadeIn">
                   <div className="flex items-center justify-between border-b border-[#eed7c4] pb-2">
                     <h4 className="font-extrabold text-sm text-[#3d2617] flex items-center space-x-1.5">
-                      <UserPlus className="w-4 h-4 text-[#96633b]" />
-                      <span>Form Pendaftaran User Baru (Admin / Kasir)</span>
+                      {editingUserId ? <Pencil className="w-4 h-4 text-[#96633b]" /> : <UserPlus className="w-4 h-4 text-[#96633b]" />}
+                      <span>{editingUserId ? 'Edit Akun Kasir / Admin' : 'Form Pendaftaran User Baru (Admin / Kasir)'}</span>
                     </h4>
-                    <button onClick={() => setIsAddingUser(false)} className="text-[#8a6b53] hover:text-[#3d2617]">
+                    <button onClick={() => { setIsAddingUser(false); setEditingUserId(null); }} className="text-[#8a6b53] hover:text-[#3d2617]">
                       <X className="w-5 h-5" />
                     </button>
                   </div>
@@ -1626,7 +1746,7 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                       <input
                         type="text"
                         required
-                        placeholder="e.g. Siti Aminah"
+                        placeholder="e.g. Tari / Vika / Ridho / Feni"
                         value={newUserName}
                         onChange={(e) => setNewUserName(e.target.value)}
                         className="w-full px-3 py-2 border border-[#ddc3aa] rounded-xl bg-white font-bold text-[#3d2617]"
@@ -1638,7 +1758,7 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                       <input
                         type="text"
                         required
-                        placeholder="e.g. kasir_siti"
+                        placeholder="e.g. tari"
                         value={newUserUsername}
                         onChange={(e) => setNewUserUsername(e.target.value)}
                         className="w-full px-3 py-2 border border-[#ddc3aa] rounded-xl bg-white font-mono text-[#3d2617]"
@@ -1646,11 +1766,13 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                     </div>
 
                     <div>
-                      <label className="font-bold text-[#5c3c26] block mb-1">Kata Sandi (Password):</label>
+                      <label className="font-bold text-[#5c3c26] block mb-1">
+                        Kata Sandi (Password){editingUserId ? ' — kosongkan jika tidak diubah' : ''}:
+                      </label>
                       <input
-                        type="password"
-                        required
-                        placeholder="••••••••"
+                        type="text"
+                        required={!editingUserId}
+                        placeholder={editingUserId ? 'Kosongkan untuk pakai sandi lama / bawaan' : 'e.g. 123456 atau kasir123'}
                         value={newUserPassword}
                         onChange={(e) => setNewUserPassword(e.target.value)}
                         className="w-full px-3 py-2 border border-[#ddc3aa] rounded-xl bg-white"
@@ -1670,7 +1792,7 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                     <div className="sm:col-span-2 flex justify-end space-x-2 pt-2">
                       <button
                         type="button"
-                        onClick={() => setIsAddingUser(false)}
+                        onClick={() => { setIsAddingUser(false); setEditingUserId(null); }}
                         className="px-4 py-2 bg-[#f5ebe0] text-[#5c3c26] hover:bg-[#ebd7c5] rounded-xl text-xs font-bold"
                       >
                         Batal
@@ -1679,7 +1801,7 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                         type="submit"
                         className="px-5 py-2 bg-[#96633b] hover:bg-[#83532e] text-white rounded-xl text-xs font-bold shadow-xs"
                       >
-                        Simpan User Baru
+                        {editingUserId ? 'Simpan Perubahan' : 'Simpan User Baru'}
                       </button>
                     </div>
                   </form>
@@ -1691,21 +1813,28 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                 <div className="p-4 border-b border-[#f2e5d8] flex items-center justify-between">
                   <div className="flex items-center space-x-2">
                     <Users className="w-4 h-4 text-[#96633b]" />
-                    <h4 className="font-extrabold text-sm text-[#3d2617]">Daftar Akun Pengguna KetokoPOS</h4>
+                    <h4 className="font-extrabold text-sm text-[#3d2617]">Daftar Akun Kasir & Admin (Bisa Diedit Kapan Saja)</h4>
                   </div>
 
                   {!isAddingUser && (
                     <button
-                      onClick={() => setIsAddingUser(true)}
+                      onClick={() => {
+                        setEditingUserId(null);
+                        setNewUserName('');
+                        setNewUserUsername('');
+                        setNewUserPassword('');
+                        setNewUserRole('CASHIER');
+                        setIsAddingUser(true);
+                      }}
                       className="px-3.5 py-1.5 bg-[#96633b] hover:bg-[#83532e] text-white rounded-xl text-xs font-bold flex items-center space-x-1 shadow-xs transition-all"
                     >
                       <UserPlus className="w-4 h-4" />
-                      <span>+ Tambah User</span>
+                      <span>+ Tambah Kasir / User</span>
                     </button>
                   )}
                 </div>
 
-                <div className="overflow-x-auto max-h-[calc(100vh-280px)] custom-scroll">
+                <div className="overflow-x-auto max-h-[calc(100vh-380px)] custom-scroll">
                   <table className="w-full text-left text-xs">
                     <thead className="sticky top-0 bg-[#f5ebe0] z-10">
                       <tr className="border-b border-[#ddc3aa] text-[#5c3c26] text-[11px] font-black uppercase tracking-wider">
@@ -1717,7 +1846,7 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#f2e5d8] font-medium">
-                      {users.map((u) => (
+                      {users.filter((u) => u.role !== 'SUPERADMIN').map((u) => (
                         <tr key={u.id} className="hover:bg-[#fcf9f5] transition-colors">
                           <td className="py-3 px-4 font-bold text-[#3d2617] text-sm">{u.name}</td>
                           <td className="py-3 px-4 font-mono text-[#5c3c26]">{u.username || u.name.toLowerCase().replace(/\s+/g, '')}</td>
@@ -1732,13 +1861,22 @@ export const StoreSettingsModal: React.FC<StoreSettingsModalProps> = ({
                           </td>
                           <td className="py-3 px-4 text-center font-mono text-[#8a6b53]">{u.branch_id}</td>
                           <td className="py-3 px-4 text-center">
-                            <button
-                              onClick={() => handleDeleteUser(u.id)}
-                              className="p-1.5 rounded-lg text-[#8a6b53] hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                              title="Hapus User"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            <div className="inline-flex items-center space-x-1">
+                              <button
+                                onClick={() => handleStartEditUser(u)}
+                                className="p-1.5 rounded-lg text-[#96633b] hover:text-[#5c3c26] hover:bg-[#faebd7] transition-colors"
+                                title="Edit Nama / Username / Sandi"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleDeleteUser(u.id)}
+                                className="p-1.5 rounded-lg text-[#8a6b53] hover:text-rose-600 hover:bg-rose-50 transition-colors"
+                                title="Hapus User"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))}

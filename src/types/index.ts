@@ -87,6 +87,7 @@ export interface Transaction {
   customer_name?: string;
   due_date?: string;
   notes?: string;
+  shift?: 'PAGI' | 'SORE';
   created_at: string;
   synced: boolean;
   synced_at?: string;
@@ -96,8 +97,10 @@ export interface User {
   id: string;
   username?: string;
   name: string;
+  password?: string;
   role: 'SUPERADMIN' | 'ADMIN' | 'CASHIER' | 'MANAGER';
   branch_id: string;
+  store_id?: string;
   token?: string;
 }
 

@@ -11,7 +11,10 @@ import {
   AlertCircle,
   Calendar,
   Wallet,
-  DollarSign
+  DollarSign,
+  Sun,
+  Sunset,
+  Users
 } from 'lucide-react';
 import type { Transaction, StoreProfile } from '../types';
 import { formatRupiah, printShiftReport } from '../services/escposService';
@@ -20,6 +23,13 @@ import { db } from '../db';
 import { resolveStoreFromCurrentHost } from '../services/storeRegistry';
 import { syncService } from '../services/syncService';
 import { lanService } from '../services/lanService';
+import {
+  getShiftDisplayLabel,
+  getShiftFromTransaction,
+  getShiftTimeRangeLabel,
+  loadShiftConfig,
+  type ShiftId
+} from '../utils/shiftConfig';
 
 const getLocalDateKey = (d: Date = new Date()): string => {
   const y = d.getFullYear();
@@ -82,9 +92,17 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
   const [printStatus, setPrintStatus] = useState<string | null>(null);
   const [shiftDateMode, setShiftDateMode] = useState<'date' | 'all'>('date');
   const [targetDate, setTargetDate] = useState<string>(() => getLocalDateKey());
+  const [shiftFilter, setShiftFilter] = useState<'ALL' | ShiftId>('ALL');
+  const [cashierFilter, setCashierFilter] = useState<string>('ALL');
+  const [registeredCashiers, setRegisteredCashiers] = useState<string[]>([]);
 
   const todayKey = getLocalDateKey();
   const yesterdayKey = getYesterdayDateKey();
+  const activeStoreIdResolved = typeof window !== 'undefined'
+    ? (localStorage.getItem('ketoko_active_store_id') || resolveStoreFromCurrentHost().id)
+    : 'store-01';
+  const isEvsaStore = activeStoreIdResolved === 'store-evsagrosir' || activeStoreIdResolved === 'store-evsamarket';
+  const shiftCfg = useMemo(() => loadShiftConfig(activeStoreIdResolved), [activeStoreIdResolved, isOpen]);
 
   const resolvedBranchLabel = useMemo(() => {
     const resolvedStore = resolveStoreFromCurrentHost();
@@ -112,6 +130,15 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
     if (isOpen) {
       setShiftDateMode('date');
       setTargetDate(getLocalDateKey());
+      setShiftFilter('ALL');
+      setCashierFilter('ALL');
+      db.users.toArray().then((us) => {
+        const names = us
+          .filter((u) => u.role !== 'SUPERADMIN' && (!u.store_id || u.store_id === activeStoreIdResolved))
+          .map((u) => u.name)
+          .filter(Boolean);
+        setRegisteredCashiers(Array.from(new Set(names)));
+      }).catch(() => {});
       db.transactions.toArray().then(setLocalTrx);
       const activeStoreId = localStorage.getItem('ketoko_active_store_id') || resolveStoreFromCurrentHost().id || 'store-01';
       if (lanService.isLanActive()) {
@@ -171,8 +198,8 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
 
   const rawTransactions = initialTransactions !== undefined ? initialTransactions : localTrx;
 
-  // Filter berdasarkan toko aktif dan tanggal shift yang dituju
-  const transactions = useMemo(() => {
+  // Filter berdasarkan toko aktif dan tanggal shift yang dituju (sebelum filter shift/kasir, untuk breakdown per-shift & per-kasir)
+  const dateTransactions = useMemo(() => {
     const activeStoreId = typeof window !== 'undefined'
       ? (localStorage.getItem('ketoko_active_store_id') || resolveStoreFromCurrentHost().id)
       : 'store-01';
@@ -191,7 +218,78 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
     });
   }, [rawTransactions, shiftDateMode, targetDate]);
 
+  // Daftar kasir yang muncul di transaksi tanggal ini + kasir terdaftar
+  const availableCashiers = useMemo(() => {
+    const set = new Set<string>(registeredCashiers);
+    for (const t of dateTransactions) {
+      if (t.cashier_name) set.add(t.cashier_name);
+    }
+    return Array.from(set);
+  }, [registeredCashiers, dateTransactions]);
+
+  // Breakdown Shift Pagi vs Shift Sore & Per Kasir
+  const shiftSummary = useMemo(() => {
+    let pagiCount = 0;
+    let pagiNet = 0;
+    let soreCount = 0;
+    let soreNet = 0;
+    const perCashierMap = new Map<string, { name: string; pagiCount: number; pagiNet: number; soreCount: number; soreNet: number; totalCount: number; totalNet: number }>();
+
+    for (const t of dateTransactions) {
+      const sh = getShiftFromTransaction(t, shiftCfg);
+      const amt = Number(t.grand_total) || 0;
+      const cname = t.cashier_name || 'Kasir';
+      if (sh === 'PAGI') {
+        pagiCount++;
+        pagiNet += amt;
+      } else {
+        soreCount++;
+        soreNet += amt;
+      }
+      const entry = perCashierMap.get(cname) || { name: cname, pagiCount: 0, pagiNet: 0, soreCount: 0, soreNet: 0, totalCount: 0, totalNet: 0 };
+      if (sh === 'PAGI') {
+        entry.pagiCount++;
+        entry.pagiNet += amt;
+      } else {
+        entry.soreCount++;
+        entry.soreNet += amt;
+      }
+      entry.totalCount++;
+      entry.totalNet += amt;
+      perCashierMap.set(cname, entry);
+    }
+
+    return {
+      pagiCount,
+      pagiNet,
+      soreCount,
+      soreNet,
+      perCashier: Array.from(perCashierMap.values()).sort((a, b) => b.totalNet - a.totalNet)
+    };
+  }, [dateTransactions, shiftCfg]);
+
+  // Filter final berdasarkan Shift (Semua / Pagi / Sore) & Kasir terpilih
+  const transactions = useMemo(() => {
+    return dateTransactions.filter((t) => {
+      if (shiftFilter !== 'ALL') {
+        const sh = getShiftFromTransaction(t, shiftCfg);
+        if (sh !== shiftFilter) return false;
+      }
+      if (cashierFilter !== 'ALL') {
+        const cname = (t.cashier_name || '').trim().toLowerCase();
+        if (cname !== cashierFilter.trim().toLowerCase()) return false;
+      }
+      return true;
+    });
+  }, [dateTransactions, shiftFilter, cashierFilter, shiftCfg]);
+
   if (!isOpen) return null;
+
+  const shiftFilterLabel =
+    shiftFilter === 'ALL'
+      ? 'Semua Shift (Pagi & Sore)'
+      : `${getShiftDisplayLabel(shiftFilter, shiftCfg)} (${getShiftTimeRangeLabel(shiftFilter, shiftCfg)})`;
+  const effectiveCashierLabel = cashierFilter === 'ALL' ? cashierName : cashierFilter;
 
   const shiftPeriodLabel = shiftDateMode === 'all'
     ? 'Semua Tanggal'
@@ -240,7 +338,7 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
 
     exportReportToPDF({
       title: 'LAPORAN REKAPITULASI TUTUP SHIFT KASIR (Z-REPORT)',
-      subtitle: `Petugas Kasir: ${cashierName} • Cabang: ${resolvedBranchLabel}`,
+      subtitle: `Petugas Kasir: ${effectiveCashierLabel} • ${shiftFilterLabel} • Cabang: ${resolvedBranchLabel}`,
       periodText: `Tanggal Shift: ${shiftPeriodLabel}`,
       storeProfile,
       kpis: [
@@ -274,7 +372,7 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
     setPrintStatus('Menghubungkan ke printer POS thermal...');
 
     const res = await printShiftReport({
-      cashierName,
+      cashierName: `${effectiveCashierLabel} (${shiftFilter === 'ALL' ? 'Pagi+Sore' : getShiftDisplayLabel(shiftFilter, shiftCfg)})`,
       branchId,
       startTime: new Date(Date.now() - 8 * 3600 * 1000).toISOString(),
       endTime: new Date().toISOString(),
@@ -389,11 +487,139 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
             </div>
           </div>
 
+          {/* Filter Shift Pagi / Shift Sore & Filter Kasir */}
+          <div className="p-3.5 bg-white rounded-2xl border border-[#e5d0be] space-y-3 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-[#543c2e] uppercase tracking-wider">Pilih Shift:</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShiftFilter('ALL')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                    shiftFilter === 'ALL'
+                      ? 'bg-[#96633b] text-white shadow-xs'
+                      : 'bg-[#fcf8f4] text-[#543c2e] border border-[#dfcebe] hover:bg-[#faebd7]'
+                  }`}
+                >
+                  Semua Shift ({dateTransactions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShiftFilter('PAGI')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
+                    shiftFilter === 'PAGI'
+                      ? 'bg-amber-600 text-white shadow-xs'
+                      : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                  }`}
+                >
+                  <Sun className="w-3.5 h-3.5" />
+                  <span>{shiftCfg.pagiLabel} ({shiftCfg.pagiStart}–{shiftCfg.pagiEnd}) • {shiftSummary.pagiCount}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShiftFilter('SORE')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
+                    shiftFilter === 'SORE'
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-indigo-50 text-indigo-900 border border-indigo-200 hover:bg-indigo-100'
+                  }`}
+                >
+                  <Sunset className="w-3.5 h-3.5" />
+                  <span>{shiftCfg.soreLabel} ({shiftCfg.soreStart}–{shiftCfg.soreEnd}) • {shiftSummary.soreCount}</span>
+                </button>
+              </div>
+            </div>
+
+            {availableCashiers.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#f2e5d8]">
+                <span className="text-[11px] font-extrabold text-[#543c2e] uppercase tracking-wider flex items-center gap-1">
+                  <Users className="w-3.5 h-3.5 text-[#7c4e2f]" />
+                  Filter Kasir:
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCashierFilter('ALL')}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                      cashierFilter === 'ALL'
+                        ? 'bg-[#2d5a40] text-white'
+                        : 'bg-[#fcf8f4] text-[#543c2e] border border-[#dfcebe] hover:bg-[#faebd7]'
+                    }`}
+                  >
+                    Semua Kasir
+                  </button>
+                  {availableCashiers.map((cn) => (
+                    <button
+                      key={cn}
+                      type="button"
+                      onClick={() => setCashierFilter(cn)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all ${
+                        cashierFilter === cn
+                          ? 'bg-[#2d5a40] text-white'
+                          : 'bg-[#fcf8f4] text-[#543c2e] border border-[#dfcebe] hover:bg-[#faebd7]'
+                      }`}
+                    >
+                      {cn}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Ringkasan Shift Pagi vs Sore */}
+            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-[#f2e5d8]">
+              <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] font-extrabold text-amber-800 uppercase">{shiftCfg.pagiLabel}</div>
+                  <div className="text-[10px] text-amber-700 font-mono">{shiftSummary.pagiCount} Nota</div>
+                </div>
+                <div className="font-mono font-black text-xs text-amber-950">{formatRupiah(shiftSummary.pagiNet)}</div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-indigo-50/70 border border-indigo-200 flex items-center justify-between">
+                <div>
+                  <div className="text-[10px] font-extrabold text-indigo-800 uppercase">{shiftCfg.soreLabel}</div>
+                  <div className="text-[10px] text-indigo-700 font-mono">{shiftSummary.soreCount} Nota</div>
+                </div>
+                <div className="font-mono font-black text-xs text-indigo-950">{formatRupiah(shiftSummary.soreNet)}</div>
+              </div>
+            </div>
+
+            {shiftSummary.perCashier.length > 0 && (
+              <div className="pt-2 border-t border-[#f2e5d8]">
+                <div className="text-[10px] font-extrabold text-[#8a6b53] uppercase tracking-wider mb-1.5">
+                  Rekap Penjualan Per Kasir ({shiftPeriodLabel}):
+                </div>
+                <div className="overflow-x-auto rounded-xl border border-[#ebdccf]">
+                  <table className="w-full text-left text-[11px]">
+                    <thead className="bg-[#f5ebe0] text-[#5c3c26] font-bold">
+                      <tr>
+                        <th className="py-1.5 px-2.5">Kasir</th>
+                        <th className="py-1.5 px-2.5 text-right">Shift Pagi</th>
+                        <th className="py-1.5 px-2.5 text-right">Shift Sore</th>
+                        <th className="py-1.5 px-2.5 text-right">Total</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#f2e5d8] bg-white">
+                      {shiftSummary.perCashier.map((row) => (
+                        <tr key={row.name}>
+                          <td className="py-1.5 px-2.5 font-bold text-[#3d2617]">{row.name} <span className="text-[10px] text-[#8a6b53] font-normal">({row.totalCount} nota)</span></td>
+                          <td className="py-1.5 px-2.5 text-right font-mono text-amber-900">{formatRupiah(row.pagiNet)}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono text-indigo-900">{formatRupiah(row.soreNet)}</td>
+                          <td className="py-1.5 px-2.5 text-right font-mono font-black text-[#166534]">{formatRupiah(row.totalNet)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+
           {/* Shift Metadata */}
           <div className="grid grid-cols-2 gap-3 p-3.5 bg-white rounded-2xl border border-[#e5d0be] shadow-xs">
             <div>
-              <span className="text-[#8a6b53] text-[11px] font-bold uppercase tracking-wider block">Kasir Bertugas:</span>
-              <span className="font-extrabold text-sm text-[#3d2617]">{cashierName}</span>
+              <span className="text-[#8a6b53] text-[11px] font-bold uppercase tracking-wider block">Kasir / Filter Aktif:</span>
+              <span className="font-extrabold text-sm text-[#3d2617]">{effectiveCashierLabel} • {shiftFilterLabel}</span>
             </div>
             <div>
               <span className="text-[#8a6b53] text-[11px] font-bold uppercase tracking-wider block">Cabang Toko:</span>
@@ -426,7 +652,7 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
           {/* Payment Method Distribution */}
           <div>
             <span className="text-[#5c3c26] font-extrabold text-xs mb-2 block">Rincian Penerimaan Pembayaran:</span>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
+            <div className={`grid grid-cols-2 sm:grid-cols-3 ${isEvsaStore ? 'lg:grid-cols-4' : 'lg:grid-cols-5'} gap-2.5`}>
               <div className="p-3 bg-white rounded-2xl border border-[#e5d0be] shadow-xs">
                 <div className="flex items-center space-x-1.5 text-[#166534] font-bold mb-1">
                   <Banknote className="w-4 h-4" />
@@ -435,13 +661,15 @@ export const ShiftReportModal: React.FC<ShiftReportModalProps> = ({
                 <div className="font-mono font-black text-xs text-[#3d2617]">{formatRupiah(cashTotal)}</div>
               </div>
 
-              <div className="p-3 bg-white rounded-2xl border border-[#e5d0be] shadow-xs">
-                <div className="flex items-center space-x-1.5 text-amber-800 font-bold mb-1">
-                  <Wallet className="w-4 h-4" />
-                  <span>Potong Saldo</span>
+              {!isEvsaStore && (
+                <div className="p-3 bg-white rounded-2xl border border-[#e5d0be] shadow-xs">
+                  <div className="flex items-center space-x-1.5 text-amber-800 font-bold mb-1">
+                    <Wallet className="w-4 h-4" />
+                    <span>Potong Saldo</span>
+                  </div>
+                  <div className="font-mono font-black text-xs text-[#3d2617]">{formatRupiah(saldoTotal)}</div>
                 </div>
-                <div className="font-mono font-black text-xs text-[#3d2617]">{formatRupiah(saldoTotal)}</div>
-              </div>
+              )}
 
               <div className="p-3 bg-white rounded-2xl border border-[#e5d0be] shadow-xs">
                 <div className="flex items-center space-x-1.5 text-[#7c4e2f] font-bold mb-1">

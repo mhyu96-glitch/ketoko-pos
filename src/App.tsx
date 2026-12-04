@@ -59,6 +59,7 @@ import {
   getStoredStores
 } from './services/storeRegistry';
 import { checkCustomerBranchAccess, normalizeStoreId, isCustomerBelongsToStoreOrCluster, getStoreClusterId, isCooperativeStore } from './utils/customerAccess';
+import { appendShiftTagToNotes, getActiveShift, getDefaultEvsaMarketUsers } from './utils/shiftConfig';
 import {
   getBackupFolderStatus,
   onAutoBackupUpdated,
@@ -304,6 +305,112 @@ async function seedEvsaGrosirIfNeeded(storeId: string): Promise<void> {
     }
   } catch (e) {
     console.warn('[Evsa Grosir] Seed produk lokal gagal:', e);
+  }
+}
+
+/**
+ * Seed otomatis data TOKO EVSA MARKET (DB MARKET.sql: 5.550 produk + stok + multi-satuan,
+ * supplier, pelanggan, riwayat 500 nota terbaru, hutang & piutang, serta 4 kasir editable:
+ * Tari, Vika, Ridho, Feni + Admin EVSA Market).
+ */
+async function seedEvsaMarketIfNeeded(storeId: string): Promise<void> {
+  if (storeId !== 'store-evsamarket') return;
+  try {
+    const userSeedKey = 'ketoko_evsamarket_users_seeded_v1';
+    if (localStorage.getItem(userSeedKey) !== '1') {
+      const defaults = getDefaultEvsaMarketUsers('EVSA-02').map((u) => ({
+        ...u,
+        store_id: 'store-evsamarket'
+      }));
+      await db.users.bulkPut([
+        { id: 'usr-000', username: 'superadmin', name: 'Master Superadmin (Developer)', role: 'SUPERADMIN', branch_id: 'EVSA-02' },
+        ...defaults
+      ] as any);
+      localStorage.setItem(userSeedKey, '1');
+    }
+  } catch {}
+
+  try {
+    const EVSA_MARKET_SEED_VERSION = '2026-12-04-evsa-market-v1';
+    const seedVerKey = `ketoko_evsamarket_catalog_seed_${storeId}`;
+    const trxSeedVerKey = `ketoko_evsamarket_trx_seed_${storeId}`;
+    const isVersionUpgrade = localStorage.getItem(seedVerKey) !== EVSA_MARKET_SEED_VERSION;
+
+    if (isVersionUpgrade) {
+      await Promise.all([
+        db.products.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.transactions.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.purchases.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.suppliers.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.customers.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.debts.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.receivables.where('store_id').equals(storeId).delete().catch(() => {})
+      ]);
+    }
+
+    if (isVersionUpgrade || localStorage.getItem(trxSeedVerKey) !== EVSA_MARKET_SEED_VERSION) {
+      try {
+        const [supRes, custRes, purRes, trxRes, debtRes, recRes] = await Promise.all([
+          fetch(`/data/evsamarket_suppliers.json?v=${EVSA_MARKET_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsamarket_customers.json?v=${EVSA_MARKET_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsamarket_purchases.json?v=${EVSA_MARKET_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsamarket_transactions.json?v=${EVSA_MARKET_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsamarket_debts.json?v=${EVSA_MARKET_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsamarket_receivables.json?v=${EVSA_MARKET_SEED_VERSION}`).catch(() => null)
+        ]);
+        if (supRes && supRes.ok) {
+          const items = await supRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.suppliers.bulkPut(items);
+        }
+        if (custRes && custRes.ok) {
+          const items = await custRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.customers.bulkPut(items);
+        }
+        if (purRes && purRes.ok) {
+          const items = await purRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.purchases.bulkPut(items);
+        }
+        if (trxRes && trxRes.ok) {
+          const items = await trxRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.transactions.bulkPut(items);
+        }
+        if (debtRes && debtRes.ok) {
+          const items = await debtRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.debts.bulkPut(items);
+        }
+        if (recRes && recRes.ok) {
+          const items = await recRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.receivables.bulkPut(items);
+        }
+        localStorage.setItem(trxSeedVerKey, EVSA_MARKET_SEED_VERSION);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ketoko_transactions_refreshed'));
+          window.dispatchEvent(new CustomEvent('ketoko_debt_receivable_updated'));
+        }
+      } catch (e) {
+        console.warn('[Evsa Market] Seed riwayat & mitra gagal:', e);
+      }
+    }
+
+    const localCount = await db.products.where('store_id').equals(storeId).count();
+    const needsCatalogRefresh = isVersionUpgrade || localCount < 4500;
+    if (needsCatalogRefresh) {
+      const res = await fetch(`/data/evsamarket_products.json?v=${EVSA_MARKET_SEED_VERSION}`);
+      if (res.ok) {
+        const seedItems = (await res.json()) as Product[];
+        const prepared = seedItems.map((sp) => ({
+          ...sp,
+          id: String(sp.id),
+          store_id: storeId
+        }));
+        for (let i = 0; i < prepared.length; i += 1000) {
+          await db.products.bulkPut(prepared.slice(i, i + 1000));
+        }
+        localStorage.setItem(seedVerKey, EVSA_MARKET_SEED_VERSION);
+      }
+    }
+  } catch (e) {
+    console.warn('[Evsa Market] Seed produk lokal gagal:', e);
   }
 }
 
@@ -852,6 +959,7 @@ export const App: React.FC = () => {
       if (isCleanStore && activeStore !== 'store-01') {
         await seedKoperasiMslIfNeeded(activeStore);
         await seedEvsaGrosirIfNeeded(activeStore);
+        await seedEvsaMarketIfNeeded(activeStore);
         const raffasyaReady = await seedRaffasyaIfNeeded(activeStore, (items) => {
           setProducts(items);
         });
@@ -2113,6 +2221,7 @@ export const App: React.FC = () => {
       }
       const finalCartItems = Array.from(consolidatedItemsMap.values());
 
+      const activeShiftForTrx = getActiveShift(activeStoreId || 'store-01');
       const newTrx: Transaction = {
         id: `trx-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         store_id: activeStoreId || 'store-01',
@@ -2136,7 +2245,8 @@ export const App: React.FC = () => {
       cash_given: paymentData.cash_given,
       change_returned: paymentData.change_returned,
       due_date: paymentData.due_date,
-      notes: paymentData.notes,
+      shift: activeShiftForTrx,
+      notes: appendShiftTagToNotes(paymentData.notes, activeShiftForTrx),
       synced: false,
       created_at: now.toISOString()
     };
@@ -3245,6 +3355,7 @@ export const App: React.FC = () => {
           isPaymentProcessing={isPaymentProcessing}
           onOpenMemberModal={() => setIsMemberModalOpen(true)}
           onOpenDirectInvoice={() => setIsDirectInvoiceOpen(true)}
+          cashierName={currentUser?.name || 'Kasir'}
         />
       )}
 
