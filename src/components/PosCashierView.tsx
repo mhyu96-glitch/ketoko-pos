@@ -353,6 +353,13 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
   const [isMemberDropdownOpen, setIsMemberDropdownOpen] = useState(false);
   const memberInputRef = useRef<HTMLDivElement>(null);
   const currentBranchId = activeStoreId || getCurrentActiveStoreId();
+  const isEvsaStore = currentBranchId === 'store-evsagrosir' || currentBranchId === 'store-evsamarket';
+
+  useEffect(() => {
+    if (isEvsaStore && selectedPaymentMethod === 'SALDO') {
+      setSelectedPaymentMethod('CASH');
+    }
+  }, [isEvsaStore, selectedPaymentMethod]);
 
   const activeCustomer = useMemo(() => {
     return customersList.find(c => 
@@ -374,7 +381,8 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
     const activeKey = (memberId || customerName || '').trim();
     if (activeKey && activeKey !== prevMemberRef.current) {
       const hasWalletBalance =
-        activeCustomer?.type === 'KARYAWAN' || (Number(activeCustomer?.deposit_balance) || 0) > 0;
+        !isEvsaStore &&
+        (activeCustomer?.type === 'KARYAWAN' || (Number(activeCustomer?.deposit_balance) || 0) > 0);
       if (hasWalletBalance) {
         setSelectedPaymentMethod('SALDO');
       }
@@ -1276,7 +1284,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                       (e.target as HTMLInputElement).blur();
                     }
                   }}
-                  placeholder="Ketik Nama Pelanggan / ID Member (F7)..."
+                  placeholder={isEvsaStore ? 'Ketik Nama Pelanggan (F7)...' : 'Ketik Nama Pelanggan / ID Member (F7)...'}
                   className={`w-full pl-8 py-1.5 rounded-xl border text-xs transition-all shadow-2xs ${
                     activeMemberDisplayName
                       ? 'pr-14 bg-emerald-50 text-emerald-950 font-bold border-emerald-400 focus:bg-white focus:border-emerald-600'
@@ -1383,9 +1391,11 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                                 </span>
                               )}
                               {c.phone && c.phone !== '-' && <span>📞 {c.phone}</span>}
-                              <span className="font-mono font-bold text-emerald-800 bg-emerald-50 px-1 rounded border border-emerald-200">
-                                Saldo: {formatRupiah(Number(c.deposit_balance) || 0)}
-                              </span>
+                              {!isEvsaStore && (
+                                <span className="font-mono font-bold text-emerald-800 bg-emerald-50 px-1 rounded border border-emerald-200">
+                                  Saldo: {formatRupiah(Number(c.deposit_balance) || 0)}
+                                </span>
+                              )}
                               <span className={`px-1 rounded font-bold ${
                                 access.scope === 'ALL_STORES'
                                   ? 'bg-indigo-100 text-indigo-700'
@@ -1453,8 +1463,23 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
               </div>
             )}
 
-            {/* Selected Member Saldo & Quick Cash/Saldo Switcher Card */}
-            {activeMemberDisplayName && (
+            {/* Selected Member / Customer Card (Toko Evsa: tampil bersih tanpa fitur Saldo Member / Top Up) */}
+            {activeMemberDisplayName && isEvsaStore && (
+              <div className="px-2.5 py-1.5 rounded-xl border border-emerald-300 bg-emerald-50/80 text-emerald-950 text-xs flex items-center justify-between gap-2 shadow-2xs animate-fadeIn">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  <span className="font-bold truncate">Pelanggan: {activeMemberDisplayName}</span>
+                </div>
+                {activeCustomer?.code && (
+                  <span className="font-mono text-[10px] font-bold text-emerald-800 bg-white px-1.5 py-0.5 rounded border border-emerald-200 shrink-0">
+                    {activeCustomer.code}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Selected Member Saldo & Quick Cash/Saldo Switcher Card (Khusus Koperasi / Toko dengan Saldo Member) */}
+            {activeMemberDisplayName && !isEvsaStore && (
               <div className={`px-2.5 py-2 rounded-xl border text-xs transition-all animate-fadeIn shadow-2xs space-y-1.5 ${
                 isCustomerCardBlocked(activeCustomer)
                   ? 'bg-rose-50 text-rose-950 border-rose-300'
@@ -1646,10 +1671,10 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
               <label className="text-[10px] font-extrabold text-[#8a6b53] uppercase tracking-wider block">
                 Metode Pembayaran / Invoice
               </label>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+              <div className={`grid grid-cols-3 ${isEvsaStore ? 'sm:grid-cols-5' : 'sm:grid-cols-6'} gap-1.5`}>
                 {[
                   { id: 'CASH', label: 'Tunai', icon: Coins },
-                  { id: 'SALDO', label: 'Saldo', icon: Wallet },
+                  ...(!isEvsaStore ? [{ id: 'SALDO', label: 'Saldo', icon: Wallet }] : []),
                   { id: 'QRIS', label: 'QRIS', icon: QrCode },
                   { id: 'DEBIT', label: 'Debit', icon: CreditCard },
                   { id: 'TRANSFER', label: 'Transfer', icon: Smartphone },

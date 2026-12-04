@@ -2066,8 +2066,10 @@ export const App: React.FC = () => {
     } catch {}
 
     const memberAfdInfo = getCustomerAfdelingDisplay(resolvedMemberCust);
+    const isEvsaActiveStore = activeStoreId === 'store-evsagrosir' || activeStoreId === 'store-evsamarket';
     const hasMemberWallet = Boolean(
-      resolvedMemberCust &&
+      !isEvsaActiveStore &&
+        resolvedMemberCust &&
         (resolvedMemberCust.type === 'KARYAWAN' ||
           resolvedMemberCust.type === 'MEMBER' ||
           resolvedMemberCust.deposit_balance !== undefined)

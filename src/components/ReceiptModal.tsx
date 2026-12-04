@@ -252,7 +252,9 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                       📍 {activeTrx.member_afdeling}
                     </span>
                   )}
-                  {activeTrx.member_remaining_balance !== undefined && (
+                  {activeTrx.member_remaining_balance !== undefined &&
+                    activeTrx.store_id !== 'store-evsagrosir' &&
+                    activeTrx.store_id !== 'store-evsamarket' && (
                     <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-900 border border-emerald-300 text-[11px] font-extrabold font-mono">
                       💳 Sisa Saldo Member: {formatRupiah(activeTrx.member_remaining_balance)}
                     </span>
