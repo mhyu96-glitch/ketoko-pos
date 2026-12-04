@@ -667,6 +667,11 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
         e.preventDefault();
         window.dispatchEvent(new CustomEvent('ketoko_open_shift_report'));
       } else if (e.key === 'Escape') {
+        if (e.defaultPrevented) return;
+        const activeEl = document.activeElement as HTMLElement | null;
+        if (activeEl && (activeEl.id === 'barcode-search-input' || activeEl.id === 'member-code-input')) {
+          return;
+        }
         if (cartItems.length > 0 && window.confirm('Kosongkan semua barang dari nota belanja saat ini?')) {
           onClearCart();
         }
@@ -1397,12 +1402,12 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
             </div>
 
             {/* SOLID RICH GRAND TOTAL CARD */}
-            <div className="px-3 py-2 bg-[#7c4e2f] text-white rounded-xl shadow-xs space-y-0.5 border border-[#5c3c26]">
-              <div className="flex items-center justify-between text-[10.5px] font-bold text-[#fde68a] uppercase tracking-wider">
+            <div className="px-3.5 py-2.5 bg-[#7c4e2f] text-white rounded-xl shadow-xs space-y-1 border border-[#5c3c26]">
+              <div className="flex items-center justify-between text-[11px] font-bold text-[#fde68a] uppercase tracking-wider">
                 <span>Total Tagihan Pembayaran</span>
-                <span className="text-[10px] text-white/80 font-normal">{totalItemCount} Item</span>
+                <span className="text-[11px] text-white/90 font-semibold">{totalItemCount} Item</span>
               </div>
-              <div className="font-mono font-black text-xl sm:text-2xl text-white tracking-tight leading-none pt-0.5">
+              <div className="font-mono font-black text-2xl sm:text-3xl text-white tracking-tight leading-none pt-0.5 tabular-nums">
                 {formatRupiah(grandTotal)}
               </div>
             </div>
@@ -1410,14 +1415,14 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
           </div>
 
           {/* CARD 2: METODE BAYAR & CASH/NON-CASH (Fills Remaining Space Ergonomically) */}
-          <div className="bg-white rounded-2xl border border-[#e4d5c7] p-2.5 shadow-xs flex flex-col justify-between space-y-1.5 lg:flex-1 lg:min-h-0">
+          <div className="bg-white rounded-2xl border border-[#e4d5c7] p-3 shadow-xs flex flex-col justify-between gap-2.5 lg:flex-1 lg:min-h-0">
             
             {/* 1. Payment Method 6-Grid (Termasuk Pilihan Input Invoice Langsung) */}
-            <div className="space-y-1 shrink-0">
+            <div className="space-y-1.5 shrink-0">
               <label className="text-[10px] font-extrabold text-[#8a6b53] uppercase tracking-wider block">
                 Metode Pembayaran / Invoice
               </label>
-              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                 {[
                   { id: 'CASH', label: 'Tunai', icon: Coins },
                   { id: 'SALDO', label: 'Saldo', icon: Wallet },
@@ -1439,13 +1444,13 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                           setSelectedPaymentMethod(m.id as any);
                         }
                       }}
-                      className={`py-1.5 px-0.5 rounded-xl border flex flex-col items-center justify-center space-y-1 text-center transition-all cursor-pointer ${
+                      className={`py-2 px-1 rounded-xl border flex flex-col items-center justify-center space-y-1 text-center transition-all cursor-pointer ${
                         isSelected
                           ? 'bg-[#7c4e2f] border-[#5c3c26] text-white font-bold shadow-xs'
                           : 'bg-[#fcf8f4] border-[#ebdccf] text-[#5c3c26] hover:bg-[#faebd7] hover:border-[#dfcebe]'
                       }`}
                     >
-                      <Icon className={`w-3.5 h-3.5 ${isSelected ? 'text-[#fde68a]' : 'text-[#7c4e2f]'}`} />
+                      <Icon className={`w-4 h-4 ${isSelected ? 'text-[#fde68a]' : 'text-[#7c4e2f]'}`} />
                       <span className="text-[10px] leading-none font-bold">{m.label}</span>
                     </button>
                   );
@@ -1455,15 +1460,33 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
 
             {/* 2. Middle Section: Cash Input & Ergonomic Widgets */}
             {selectedPaymentMethod === 'CASH' ? (
-              <div className="flex flex-col justify-between space-y-1.5 bg-[#fcf8f4] p-2 rounded-xl border border-[#ebdccf] lg:flex-1 lg:min-h-0 lg:overflow-y-auto scrollbar-thin">
+              <div className="flex flex-col justify-between gap-2.5 bg-[#fcf8f4] p-3 rounded-xl border border-[#ebdccf] lg:flex-1 lg:min-h-0 lg:overflow-y-auto scrollbar-thin">
                 
-                {/* Input Cash Received */}
-                <div className="flex items-center justify-between text-xs shrink-0">
-                  <span className="font-bold text-[#5c3c26] flex items-center text-xs">
-                    <Coins className="w-3.5 h-3.5 mr-1 text-[#7c4e2f]" /> Uang Diterima:
-                  </span>
-                  <div className="relative w-36">
+                {/* Input Cash Received (Besar, Tegas & Mudah Dibaca Kasir) */}
+                <div className="space-y-1.5 shrink-0">
+                  <div className="flex items-center justify-between">
+                    <label
+                      htmlFor="cash-received-input"
+                      className="font-extrabold text-[#5c3c26] flex items-center text-xs uppercase tracking-wide"
+                    >
+                      <Coins className="w-4 h-4 mr-1.5 text-[#7c4e2f]" /> Uang Diterima (Tunai)
+                    </label>
+                    {cashGivenInput && (
+                      <button
+                        type="button"
+                        onClick={() => setCashGivenInput('')}
+                        className="text-[11px] font-bold text-rose-600 hover:text-rose-800 px-1.5 py-0.5 rounded hover:bg-rose-50 transition-colors cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                  <div className="relative">
+                    <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none font-mono font-black text-lg text-[#8a6b53]">
+                      Rp
+                    </span>
                     <input
+                      id="cash-received-input"
                       type="text"
                       inputMode="numeric"
                       value={
@@ -1475,52 +1498,104 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                           : ''
                       }
                       onChange={(e) => setCashGivenInput(e.target.value.replace(/\D/g, ''))}
-                      placeholder={formatRupiah(grandTotal)}
-                      className="w-full px-2.5 py-1 text-right font-mono font-bold text-xs bg-white border border-[#dfcebe] rounded-lg text-[#332219] focus:border-[#7c4e2f] focus:outline-hidden shadow-2xs"
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && cartItems.length > 0 && !isPaymentProcessing) {
+                          e.preventDefault();
+                          handleTriggerPayment();
+                        }
+                      }}
+                      placeholder={grandTotal > 0 ? grandTotal.toLocaleString('id-ID') : '0'}
+                      className="w-full pl-11 pr-3.5 py-2.5 text-right font-mono font-black text-2xl sm:text-3xl bg-white border-2 border-[#d4b89c] rounded-xl text-[#2a1a12] placeholder:text-[#cbb5a2] focus:border-[#7c4e2f] focus:ring-2 focus:ring-[#7c4e2f]/20 focus:outline-hidden shadow-xs tabular-nums transition-all"
                     />
                   </div>
                 </div>
 
-                {/* 6 Quick Cash Presets in 3x2 Grid */}
-                <div className="grid grid-cols-3 gap-1 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleSetCashPreset(grandTotal)}
-                    className="py-1 px-1 bg-white hover:bg-[#faebd7] text-[#7c4e2f] border border-[#dfcebe] rounded-lg text-[10px] font-bold transition-all active:scale-95 shadow-2xs"
-                  >
-                    Uang Pas
-                  </button>
-                  {smartCashPresets.map((amt) => (
+                {/* Kembalian / Kurang Bayar Banner (Selalu Tampil Jelas & Besar) */}
+                <div className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl border-2 shrink-0 transition-colors ${
+                  effectiveCash === 0
+                    ? 'bg-white border-[#e4d5c7] text-[#5c3c26]'
+                    : isCashSufficient
+                      ? 'bg-[#edf5ee] border-[#9fd0aa] text-[#166534]'
+                      : 'bg-[#fff1f2] border-[#fda4af] text-rose-800'
+                }`}>
+                  <div className="flex flex-col">
+                    <span className="text-[10px] font-extrabold uppercase tracking-wider opacity-80">
+                      {effectiveCash === 0
+                        ? 'Estimasi Kembalian'
+                        : isCashSufficient
+                          ? 'Uang Kembalian'
+                          : 'Uang Kurang Bayar'}
+                    </span>
+                    <span className="text-[11px] font-semibold opacity-75">
+                      {effectiveCash === 0
+                        ? 'Ketik nominal atau pilih cepat'
+                        : isCashSufficient
+                          ? 'Siap cetak nota (F9 / Enter)'
+                          : 'Tambahkan nominal tunai'}
+                    </span>
+                  </div>
+                  <span className="font-mono font-black text-xl sm:text-2xl tabular-nums">
+                    {effectiveCash === 0
+                      ? formatRupiah(0)
+                      : isCashSufficient
+                        ? formatRupiah(changeDue)
+                        : formatRupiah(grandTotal - cashGivenNumber)}
+                  </span>
+                </div>
+
+                {/* Quick Cash Presets in Comfortable 4x2 Grid */}
+                <div className="space-y-1 shrink-0">
+                  <div className="text-[10px] font-bold text-[#8a6b53] uppercase tracking-wider">
+                    Nominal Cepat
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
                     <button
-                      key={amt}
                       type="button"
-                      onClick={() => handleSetCashPreset(amt)}
-                      className={`py-1 px-1 border rounded-lg text-[10px] font-mono font-bold transition-all active:scale-95 shadow-2xs ${
-                        cashGivenNumber === amt
-                          ? 'bg-[#7c4e2f] text-white border-[#5c3c26]'
-                          : 'bg-white hover:bg-[#faebd7] text-[#5c3c26] border-[#dfcebe]'
-                      }`}
+                      onClick={() => handleSetCashPreset(grandTotal)}
+                      className="py-2 px-1.5 bg-[#faebd7] hover:bg-[#f2d8b7] text-[#5c3c26] border border-[#dfbf9c] rounded-xl text-xs font-extrabold transition-all active:scale-95 shadow-2xs cursor-pointer"
                     >
-                      {formatPresetText(amt)}
+                      Uang Pas
                     </button>
-                  ))}
+                    {smartCashPresets.slice(0, 6).map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => handleSetCashPreset(amt)}
+                        className={`py-2 px-1.5 border rounded-xl text-xs font-mono font-extrabold transition-all active:scale-95 shadow-2xs cursor-pointer ${
+                          cashGivenNumber === amt
+                            ? 'bg-[#7c4e2f] text-white border-[#5c3c26] shadow-xs'
+                            : 'bg-white hover:bg-[#faebd7] text-[#3d2617] border-[#dfcebe]'
+                        }`}
+                      >
+                        {formatPresetText(amt)}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setCashGivenInput('')}
+                      className="py-2 px-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-extrabold transition-all active:scale-95 shadow-2xs cursor-pointer"
+                      title="Kosongkan Uang Diterima"
+                    >
+                      Hapus
+                    </button>
+                  </div>
                 </div>
 
                 {/* CONDITIONAL: MODE DESKTOP (Widgets) vs MODE TOUCHSCREEN (Numpad) */}
                 {!isTouchscreenMode ? (
-                  /* DESKTOP MODE WIDGETS: Fill empty space with Shift Status, Last Item & Hotkeys */
-                  <div className="flex flex-col justify-between space-y-1.5 pt-1 lg:flex-1 lg:min-h-0">
+                  /* DESKTOP MODE WIDGETS: Compact Shift Info, Last Item & Hotkeys (Tanpa Ruang Kosong Menganga) */
+                  <div className="flex flex-col gap-2 pt-1 shrink-0">
                     
                     {/* Live Kasir Status & Shift Info */}
-                    <div className={`p-2 rounded-lg border flex flex-col space-y-1 text-[11px] shadow-2xs ${
+                    <div className={`p-2.5 rounded-xl border flex flex-col space-y-1 text-xs shadow-2xs ${
                       customDate ? 'bg-amber-50/90 border-amber-300 ring-1 ring-amber-400/30' : 'bg-white border-[#e4d5c7]'
                     }`}>
                       <div className="flex items-center justify-between">
                         <div className="flex items-center space-x-2">
-                          <div className={`w-2 h-2 rounded-full shrink-0 ${customDate ? 'bg-amber-500 animate-ping' : 'bg-emerald-500 animate-ping'}`} />
+                          <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${customDate ? 'bg-amber-500 animate-ping' : 'bg-emerald-500 animate-ping'}`} />
                           <div>
-                            <div className="font-extrabold text-[#332219] text-[11px]">Kasir 01 • Shift Pagi</div>
-                            <div className="text-[9px] text-[#8a6b53]">
+                            <div className="font-extrabold text-[#332219] text-xs">Kasir 01 • Shift Pagi</div>
+                            <div className="text-[10px] text-[#8a6b53]">
                               {customDate ? '⚠️ Mode Backdate Aktif' : 'Supermarket POS Active'}
                             </div>
                           </div>
@@ -1556,9 +1631,9 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                     </div>
 
                     {/* Highlight Last Scanned Item */}
-                    {lastScannedItem ? (
-                      <div className="p-2 bg-white rounded-lg border border-[#cce2cf] bg-[#f8fdf9] flex items-center justify-between text-xs shadow-2xs">
-                        <div className="flex items-center space-x-1.5 min-w-0">
+                    {lastScannedItem && (
+                      <div className="p-2.5 rounded-xl border border-[#cce2cf] bg-[#f8fdf9] flex items-center justify-between text-xs shadow-2xs">
+                        <div className="flex items-center space-x-2 min-w-0">
                           <ShoppingBag className="w-4 h-4 text-[#166534] shrink-0" />
                           <div className="min-w-0">
                             <div className="text-[10px] text-[#166534] font-bold">Item Terakhir Ditambahkan:</div>
@@ -1573,27 +1648,29 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                           </span>
                         </div>
                       </div>
-                    ) : !activeMemberDisplayName ? (
-                      /* Keyboard Shortcut Helper Grid (sembunyikan saat kartu member aktif agar tombol bawah tidak terdorong) */
-                      <div className="grid grid-cols-2 gap-1 text-[10px] text-[#5c3c26]">
-                        <div className="p-1.5 bg-white rounded-lg border border-[#ebdccf] flex items-center space-x-1.5 shadow-2xs">
-                          <kbd className="px-1 py-0.2 bg-[#faebd7] text-[#7c4e2f] rounded font-mono font-bold text-[9px]">F1</kbd>
-                          <span className="font-medium">Scan Barcode</span>
+                    )}
+
+                    {/* Keyboard Shortcut Helper Grid */}
+                    {!activeMemberDisplayName && (
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px] text-[#5c3c26]">
+                        <div className="p-2 bg-white rounded-xl border border-[#ebdccf] flex items-center space-x-1.5 shadow-2xs">
+                          <kbd className="px-1.5 py-0.5 bg-[#faebd7] text-[#7c4e2f] rounded font-mono font-bold text-[10px]">F1</kbd>
+                          <span className="font-semibold">Cari / Scan</span>
                         </div>
-                        <div className="p-1.5 bg-white rounded-lg border border-[#ebdccf] flex items-center space-x-1.5 shadow-2xs">
-                          <kbd className="px-1 py-0.2 bg-[#faebd7] text-[#7c4e2f] rounded font-mono font-bold text-[9px]">F7</kbd>
-                          <span className="font-medium">ID Member</span>
+                        <div className="p-2 bg-white rounded-xl border border-[#ebdccf] flex items-center space-x-1.5 shadow-2xs">
+                          <kbd className="px-1.5 py-0.5 bg-[#faebd7] text-[#7c4e2f] rounded font-mono font-bold text-[10px]">F7</kbd>
+                          <span className="font-semibold">ID Member</span>
                         </div>
-                        <div className="p-1.5 bg-white rounded-lg border border-[#ebdccf] flex items-center space-x-1.5 shadow-2xs">
-                          <kbd className="px-1 py-0.2 bg-[#faebd7] text-[#7c4e2f] rounded font-mono font-bold text-[9px]">F8</kbd>
-                          <span className="font-medium">Tunda Nota</span>
+                        <div className="p-2 bg-white rounded-xl border border-[#ebdccf] flex items-center space-x-1.5 shadow-2xs">
+                          <kbd className="px-1.5 py-0.5 bg-[#faebd7] text-[#7c4e2f] rounded font-mono font-bold text-[10px]">F8</kbd>
+                          <span className="font-semibold">Tunda Nota</span>
                         </div>
-                        <div className="p-1.5 bg-white rounded-lg border border-[#ebdccf] flex items-center space-x-1.5 shadow-2xs">
-                          <kbd className="px-1 py-0.2 bg-[#166534] text-white rounded font-mono font-bold text-[9px]">F9</kbd>
+                        <div className="p-2 bg-white rounded-xl border border-[#ebdccf] flex items-center space-x-1.5 shadow-2xs">
+                          <kbd className="px-1.5 py-0.5 bg-[#166534] text-white rounded font-mono font-bold text-[10px]">F9</kbd>
                           <span className="font-bold text-[#166534]">Bayar / Cetak</span>
                         </div>
                       </div>
-                    ) : null}
+                    )}
 
                   </div>
                 ) : (
@@ -1623,24 +1700,6 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                     <button type="button" onClick={() => handleNumpadKey('0')} className="col-span-2 rounded-lg bg-white border border-[#dfcebe] hover:bg-[#fbf7f2] font-mono font-extrabold text-sm text-[#332219] shadow-2xs active:scale-95 flex items-center justify-center">0</button>
                     <button type="button" onClick={() => handleNumpadKey('000')} className="rounded-lg bg-[#faebd7] border border-[#ebdccf] hover:bg-[#eed7c4] font-mono font-bold text-xs text-[#7c4e2f] shadow-2xs active:scale-95 flex items-center justify-center">000</button>
                     <button type="button" onClick={() => handleNumpadKey('UANG_PAS')} className="rounded-lg bg-[#166534] border border-[#14532d] hover:bg-[#14532d] text-white font-bold text-[10px] shadow-2xs active:scale-95 flex items-center justify-center leading-tight text-center px-1">Pas</button>
-                  </div>
-                )}
-
-                {/* Kembalian Banner */}
-                {effectiveCash > 0 && (
-                  <div className={`flex items-center justify-between p-2 rounded-lg border text-xs shrink-0 ${
-                    isCashSufficient
-                      ? 'bg-[#edf5ee] border-[#cce2cf] text-[#166534]'
-                      : 'bg-[#fff1f2] border-[#fecdd3] text-rose-800'
-                  }`}>
-                    <span className="font-bold">
-                      {isCashSufficient ? 'Kembalian:' : 'Uang Kurang:'}
-                    </span>
-                    <span className="font-mono font-black text-sm">
-                      {isCashSufficient 
-                        ? formatRupiah(changeDue) 
-                        : formatRupiah(grandTotal - cashGivenNumber)}
-                    </span>
                   </div>
                 )}
 
@@ -1754,7 +1813,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                 type="button"
                 onClick={handleTriggerPayment}
                 disabled={cartItems.length === 0 || isPaymentProcessing}
-                className="w-full py-2.5 sm:py-3 px-4 bg-[#166534] hover:bg-[#14532d] disabled:opacity-40 disabled:cursor-not-allowed text-white font-extrabold rounded-xl shadow-md flex items-center justify-center space-x-2 text-sm sm:text-base transition-all active:scale-[0.98]"
+                className="w-full py-3.5 px-4 bg-[#166534] hover:bg-[#14532d] disabled:opacity-40 disabled:cursor-not-allowed text-white font-black rounded-xl shadow-md flex items-center justify-center space-x-2 text-base tracking-wide transition-all active:scale-[0.98] cursor-pointer"
               >
                 {isPaymentProcessing ? (
                   <div className="flex items-center space-x-2">
