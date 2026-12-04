@@ -29,6 +29,7 @@ import {
 import type { CartItem, Product, Customer } from '../types';
 import { db } from '../db';
 import { formatRupiah } from '../services/escposService';
+import { syncService } from '../services/syncService';
 import { BarcodeScanner } from './BarcodeScanner';
 import {
   checkCustomerBranchAccess,
@@ -1019,6 +1020,9 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                   onFocus={(e) => {
                     setIsMemberDropdownOpen(true);
                     e.target.select();
+                    if (navigator.onLine && syncService.isUsingHomeLab()) {
+                      syncService.pullCustomersFromSupabase(false).catch(() => {});
+                    }
                   }}
                   onBlur={() => {
                     setTimeout(() => {

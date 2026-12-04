@@ -156,11 +156,11 @@ export const CustomerSupplierModal: React.FC<CustomerSupplierModalProps> = ({
         }
       }
 
-      // Sinkronisasi 2-arah (Push lalu Pull) dengan Cloud jika online agar pelanggan baru dari kasir/admin langsung tersinkron
+      // Sinkronisasi 2-arah (Push lalu Pull paksa) dengan server jika online agar pelanggan baru dari kasir/admin langsung tersinkron
       if (navigator.onLine) {
         try {
           await syncService.pushCustomersToSupabase().catch(() => {});
-          await syncService.pullCustomersFromSupabase();
+          await syncService.pullCustomersFromSupabase(true);
           const refreshedCust = await db.customers.toArray();
           setCustomers(filterCustomersForStore(refreshedCust, activeStoreId));
         } catch (e) {

@@ -206,7 +206,7 @@ export const MemberModal: React.FC<MemberModalProps> = ({
       if (navigator.onLine) {
         try {
           await syncService.pushCustomersToSupabase().catch(() => {});
-          await syncService.pullCustomersFromSupabase();
+          await syncService.pullCustomersFromSupabase(true);
           custs = await db.customers.toArray();
           setMembers(filterCustomersForStore(custs, activeStoreId));
         } catch (e) {

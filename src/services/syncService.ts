@@ -2672,8 +2672,8 @@ export class SyncService {
     }
 
     // Hemat egress di Supabase Cloud (10 menit); di Home Lab (lokal, gratis egress,
-    // tanpa Realtime WebSocket) cukup jeda 30 detik agar saldo kuota karyawan Koperasi 1 & 2 tetap sinkron.
-    const customerPullCooldownMs = this.isUsingHomeLab() ? 30000 : 600000;
+    // tanpa Realtime WebSocket) cukup jeda 10 detik agar pelanggan baru dari Admin/Kasir selalu sinkron instan.
+    const customerPullCooldownMs = this.isUsingHomeLab() ? 10000 : 600000;
     if (!force && this.lastCustomerPullAt && Date.now() - this.lastCustomerPullAt < customerPullCooldownMs) {
       return { count: 0 };
     }

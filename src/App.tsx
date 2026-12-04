@@ -1620,9 +1620,9 @@ export const App: React.FC = () => {
               await loadLocalProducts();
             }
             await syncService.pullTransactionsFromSupabase(30);
-            if (isCooperativeStore(syncService.getActiveStoreId())) {
-              await syncService.pullCustomersFromSupabase(false);
-            }
+            // Tarik pelanggan terbaru untuk SEMUA toko di Home Lab (lokal & 0 egress)
+            // agar pelanggan baru dari Admin langsung muncul di Kasir (dan sebaliknya)
+            await syncService.pullCustomersFromSupabase(false);
           } catch {}
         }, 20000)
       : null;
