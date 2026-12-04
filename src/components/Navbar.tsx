@@ -91,7 +91,8 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   }, []);
 
   const [lanConfig, setLanConfig] = useState<LanConfig>(lanService.getConfig());
-  const [isLanConnected, setIsLanConnected] = useState(true);
+  const [isLanConnected, setIsLanConnected] = useState(() => lanService.getIsConnected() || lanService.isLanActive());
+  const [lanClientCount, setLanClientCount] = useState<number | null>(null);
 
   // Close unified menu on outside click or Escape
   useEffect(() => {
@@ -148,11 +149,35 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
       setLanConfig(e.detail || lanService.getConfig());
     };
     const handleStatus = (e: any) => {
-      setIsLanConnected(e.detail?.connected ?? true);
+      const conn = e.detail?.connected ?? true;
+      setIsLanConnected(conn);
+      if (typeof e.detail?.connectedClients === 'number') {
+        setLanClientCount(e.detail.connectedClients);
+      } else if (!conn) {
+        setLanClientCount(null);
+      }
     };
+    const pollLanStatus = () => {
+      if (!lanService.isLanActive()) return;
+      lanService.getLocalElectronServerStatus().then((st) => {
+        if (st && st.running) {
+          setIsLanConnected(true);
+          setLanClientCount(st.connectedClients ?? 0);
+        } else {
+          setIsLanConnected(false);
+          setLanClientCount(null);
+        }
+      }).catch(() => {
+        setIsLanConnected(false);
+        setLanClientCount(null);
+      });
+    };
+    pollLanStatus();
+    const lanPollTimer = setInterval(pollLanStatus, 15000);
     window.addEventListener('ketoko_lan_config_updated', handleLanUpdate);
     window.addEventListener('ketoko_lan_status_changed', handleStatus);
     return () => {
+      clearInterval(lanPollTimer);
       window.removeEventListener('ketoko_lan_config_updated', handleLanUpdate);
       window.removeEventListener('ketoko_lan_status_changed', handleStatus);
     };
@@ -217,6 +242,29 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
           {/* 2. Unified Clean Control Pill + Cart + Profile */}
           <div className="flex items-center space-x-2 sm:space-x-2.5 shrink-0">
+
+            {/* Live LAN Status Pill (Terlihat jelas di PC Server & PC Kasir Client) */}
+            {lanService.isLanActive() && (
+              <button
+                type="button"
+                onClick={onOpenLanSettings}
+                title={`Status Jaringan LAN (${lanService.getEffectiveServerUrl()}) — Klik untuk cek atau atur`}
+                className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold border transition-all active:scale-95 ${
+                  isLanConnected
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-rose-50 text-rose-700 border-rose-300 hover:bg-rose-100 animate-pulse'
+                }`}
+              >
+                {lanConfig.mode === 'SERVER' ? <Server className="w-3.5 h-3.5" /> : <Network className="w-3.5 h-3.5" />}
+                <span>
+                  {!isLanConnected
+                    ? 'LAN Putus'
+                    : lanConfig.mode === 'SERVER'
+                    ? `LAN Server${lanClientCount !== null ? ` (${lanClientCount})` : ''}`
+                    : `LAN Aktif${lanClientCount !== null ? ` (${lanClientCount})` : ''}`}
+                </span>
+              </button>
+            )}
 
             {/* UNIFIED SYSTEM & QUICK TOOLS MENU (Menggabungkan Layar Penuh, Touchscreen, Online, PWA, Lapor Kendala & Sinkron Cloud jadi 1) */}
             <div className="relative" ref={quickMenuRef}>

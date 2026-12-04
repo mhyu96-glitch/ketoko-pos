@@ -71,6 +71,7 @@ export interface PrinterConfig {
   driverType: 'USB' | 'SERIAL' | 'BLUETOOTH' | 'BROWSER';
   paperWidth: '58mm' | '80mm';
   printableWidthMm?: number;
+  rawPrintMode?: 'GRAPHIC_PREVIEW' | 'TEXT_ONLY';
   autoCut: boolean;
   autoPrintReceipt?: boolean;
   headerText: string;
@@ -1806,6 +1807,41 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
                     );
                   })}
                 </div>
+
+                {/* Pilihan Mode Cetak RAW (Persis Preview Grafik 1-Bit vs Teks Cepat Mesin) */}
+                <div className="pt-2.5 mt-2 border-t border-[#f0e4d7] space-y-1.5">
+                  <span className="font-bold text-xs text-[#332219] block">Mode Render Cetak RAW Anti-Garis:</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setConfig({ ...config, rawPrintMode: 'GRAPHIC_PREVIEW' })}
+                      className={`py-2 px-2.5 rounded-xl border text-left transition-all ${
+                        config.rawPrintMode !== 'TEXT_ONLY'
+                          ? 'bg-[#7c4e2f] text-white border-[#5c3c26] shadow-2xs'
+                          : 'bg-[#fdfaf7] text-[#543c2e] border-[#e4d5c7] hover:bg-[#faebd7]'
+                      }`}
+                    >
+                      <div className="text-[11px] font-extrabold">Persis Preview (Grafik RAW)</div>
+                      <div className={`text-[9px] ${config.rawPrintMode !== 'TEXT_ONLY' ? 'text-amber-100' : 'text-stone-500'}`}>
+                        100% identik Preview + QR/Barcode
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfig({ ...config, rawPrintMode: 'TEXT_ONLY' })}
+                      className={`py-2 px-2.5 rounded-xl border text-left transition-all ${
+                        config.rawPrintMode === 'TEXT_ONLY'
+                          ? 'bg-[#7c4e2f] text-white border-[#5c3c26] shadow-2xs'
+                          : 'bg-[#fdfaf7] text-[#543c2e] border-[#e4d5c7] hover:bg-[#faebd7]'
+                      }`}
+                    >
+                      <div className="text-[11px] font-extrabold">Teks Cepat (Mode iPos 5)</div>
+                      <div className={`text-[9px] ${config.rawPrintMode === 'TEXT_ONLY' ? 'text-amber-100' : 'text-stone-500'}`}>
+                        Font hardware murni / Dot-Matrix
+                      </div>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2737,7 +2773,7 @@ export const PrinterSettingsModal: React.FC<PrinterSettingsModalProps> = ({
 
                   {/* 1-Line Compact Store Header */}
                   <div className="text-center font-bold text-[10px]">
-                    ★ KETOKO POS SAMARINDA ★
+                    ★ {(config.headerText.split('\n')[0] || 'KETOKO POS').trim().toUpperCase()} ★
                   </div>
                   <div className="text-center text-[8px] text-stone-600">
                     29/08/26 09:30 • {config.showCashier ? 'Kasir: Siti' : ''} • #TRX89

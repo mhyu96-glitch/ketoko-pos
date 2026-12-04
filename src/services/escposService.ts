@@ -2,6 +2,7 @@ import type { Transaction, Customer } from '../types';
 import type { PrinterConfig } from '../components/PrinterSettingsModal';
 import { db } from '../db';
 import { clampEmployeeAllowance, clampEmployeeBalance, getCustomerAfdelingDisplay } from '../utils/customerAccess';
+import { buildReceiptRasterEscpos } from './receiptRasterService';
 
 /**
  * Melengkapi data transaksi dengan NIK, Afdeling, dan Sisa Saldo Member dari database lokal
@@ -101,8 +102,16 @@ export class ESCPOSBuilder {
   }
 
   addText(text: string): this {
+    // Sanitize ke ASCII murni agar printer ESC/POS / Epson TM-U220 tidak mencetak karakter aneh dari UTF-8
+    const asciiSafe = String(text ?? '')
+      .replace(/[\u00A0\u2000-\u200B]/g, ' ')
+      .replace(/[•·]/g, '-')
+      .replace(/[–—]/g, '-')
+      .replace(/[‘’]/g, "'")
+      .replace(/[“”]/g, '"')
+      .replace(/[^\x20-\x7E]/g, '');
     const encoder = new TextEncoder();
-    const bytes = encoder.encode(text);
+    const bytes = encoder.encode(asciiSafe);
     for (let i = 0; i < bytes.length; i++) {
       this.buffer.push(bytes[i]);
     }
@@ -168,8 +177,29 @@ export class ESCPOSBuilder {
     return this;
   }
 
+  // Native ESC/POS 1D Barcode (Code 128 Subset B) + label kode nota di bawahnya
+  addBarcode1D(code: string, is80: boolean): this {
+    const clean = String(code || '')
+      .replace(/[^\x20-\x7E]/g, '')
+      .slice(0, 24);
+    if (!clean) return this;
+    const modWidth = is80 && clean.length <= 18 ? 2 : 1;
+    const payload = [0x7B, 0x42]; // "{B" Code 128 Subset B
+    for (let i = 0; i < clean.length; i++) {
+      payload.push(clean.charCodeAt(i));
+    }
+    this.alignCenter()
+      .addCommand([GS, 0x68, 48]) // Tinggi barcode 48 dot
+      .addCommand([GS, 0x77, modWidth]) // Lebar modul 1-2 dot
+      .addCommand([GS, 0x48, 0x00]) // HRI off (cetak *KODE* manual di bawah)
+      .addCommand([GS, 0x6B, 73, payload.length, ...payload]) // GS k 73 (Code 128)
+      .addLine()
+      .addLine(`*${clean}*`);
+    return this;
+  }
+
   buildTestPrint(config?: Partial<PrinterConfig>): Uint8Array {
-    const width = (config?.paperWidth === '80mm' || this.paperWidth === 80) ? 48 : 32;
+    const width = resolveEscposColumns(config as PrinterConfig);
     const style = config?.receiptStyle || 'modern';
     
     this.alignCenter()
@@ -183,7 +213,7 @@ export class ESCPOSBuilder {
       .addLine('='.repeat(width))
       .alignLeft()
       .addLine(`Waktu   : ${new Date().toLocaleString('id-ID')}`)
-      .addLine(`Kertas  : ${width === 48 ? '80mm (48 Kolom)' : '58mm (32 Kolom)'}`)
+      .addLine(`Kertas  : ${config?.paperWidth === '80mm' ? `80mm (${width} Kolom)` : `58mm (${width} Kolom)`}`)
       .addLine(`Gaya    : ${style.toUpperCase()}`)
       .addLine(`Driver  : ${config?.driverType || 'WEBUSB / SERIAL'}`)
       .addLine('-'.repeat(width))
@@ -206,149 +236,465 @@ export class ESCPOSBuilder {
 
   buildConfiguredReceipt(
     transaction: Transaction,
-    config: PrinterConfig
+    config: PrinterConfig,
+    logoRaster?: { width: number; height: number; data: Uint8Array } | null
   ): Uint8Array {
-    const width = config.paperWidth === '80mm' ? 48 : 32;
-    const style = config.receiptStyle || 'modern';
+    const is80 = config.paperWidth === '80mm';
+    const width = resolveEscposColumns(config);
+    const style = config.receiptStyle || 'classic';
+    const eqSep = '='.repeat(width);
+    const dashSep = '-'.repeat(width);
 
-    // 1. Header Area
-    this.alignCenter();
-
-    // Store Name & Header Text (dibungkus rapi sesuai lebar kolom kertas 58mm/80mm)
     const headerLines = (config.headerText || 'KETOKO POS')
       .split('\n')
-      .filter((line) => !/jl\.?\s*pahlawan|npwp/i.test(line));
-    if (headerLines.length > 0) {
-      this.bold(true)
-        .textSize(style === 'modern' || style === 'detailed' ? 'double_h' : 'normal');
-      for (const wrappedTitle of wrapTextToWidth(headerLines[0], width)) {
-        this.addLine(wrappedTitle);
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const storeTitle = headerLines[0] || 'KETOKO POS';
+    const storeSubLines = headerLines.slice(1);
+    const footerLines = (config.footerText || 'Terima kasih atas kunjungan Anda!')
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const dateObj = new Date(transaction.created_at);
+    const dateStr = dateObj.toLocaleDateString('id-ID');
+    const timeStr = dateObj.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
+    const cashGiven = transaction.cash_given || transaction.grand_total;
+    const changeDue = Math.max(0, cashGiven - transaction.grand_total);
+    const totalItemCount = transaction.items.reduce((sum, it) => sum + (Number(it.qty) || 0), 0);
+    const cleanCustomer =
+      (transaction.customer_name || '').replace(/^Member #/i, '').trim() ||
+      (transaction.member_id ? `Member #${transaction.member_id}` : '');
+    const showRealCustomer = Boolean(cleanCustomer && cleanCustomer.toUpperCase() !== 'PELANGGAN UMUM');
+    const queueNo = String(transaction.receipt_number || '001').slice(-3);
+
+    // Logo opsional di atas (hanya jika Tampilkan Logo aktif & user upload logo asli)
+    if (logoRaster && logoRaster.data.length > 0) {
+      this.addRasterImage(logoRaster.width, logoRaster.height, logoRaster.data);
+    }
+
+    // =========================================================================
+    // GAYA 1: KLASIK TOKO (SUPERMARKET POS - UPPERCASE & GARIS === / ---)
+    // =========================================================================
+    if (style === 'classic') {
+      const up = (s: string) => String(s || '').toUpperCase();
+      this.alignCenter()
+        .addLine(eqSep)
+        .bold(true);
+      for (const l of wrapTextToWidth(up(storeTitle), width)) {
+        this.addLine(l);
+      }
+      this.bold(false);
+      for (const sub of storeSubLines) {
+        for (const l of wrapTextToWidth(up(sub), width)) {
+          this.addLine(l);
+        }
+      }
+      this.addLine(eqSep);
+
+      if (config.showQueueNumber) {
+        this.bold(true)
+          .addLine(`*** NO. ANTRIAN: ${up(queueNo)} ***`)
+          .bold(false)
+          .addLine(dashSep);
+      }
+
+      this.alignLeft()
+        .addLine(formatRow(`NO: ${up(transaction.receipt_number)}`, `(${up(transaction.payment_method)})`, width))
+        .addLine(formatRow(`TGL: ${dateStr}`, `JAM: ${timeStr}`, width));
+
+      if (config.showCashier) {
+        this.addLine(`KASIR: ${up(transaction.cashier_name || 'KASIR')}`.slice(0, width));
+      }
+      if (showRealCustomer) {
+        this.bold(true).addLine(`PLG: ${up(cleanCustomer)}`.slice(0, width)).bold(false);
+      }
+      if (transaction.member_code) {
+        this.addLine(`NIK: ${up(transaction.member_code)}`.slice(0, width));
+      }
+      if (transaction.member_afdeling) {
+        this.addLine(`AFD: ${up(transaction.member_afdeling.replace(/•/g, '-'))}`.slice(0, width));
+      }
+
+      this.addLine(dashSep)
+        .bold(true)
+        .addLine(formatRow('ITEM BELANJA', 'TOTAL', width))
+        .bold(false)
+        .addLine(dashSep);
+
+      for (let i = 0; i < transaction.items.length; i++) {
+        const item = transaction.items[i];
+        this.bold(true);
+        for (const prodLine of wrapTextToWidth(`${i + 1}. ${up(item.product_name)}`, width)) {
+          this.addLine(prodLine);
+        }
+        this.bold(false);
+        const qtyPrice = `  ${item.qty} X ${up(formatRupiah(item.price_applied))}` + (item.is_wholesale ? ' [G]' : '');
+        this.addLine(formatRow(qtyPrice, up(formatRupiah(item.subtotal_item)), width));
+      }
+
+      this.addLine(dashSep)
+        .addLine(formatRow(`SUBTOTAL (${totalItemCount} ITEM):`, up(formatRupiah(transaction.subtotal)), width));
+
+      if (transaction.discount_amount > 0) {
+        this.addLine(formatRow('POTONGAN DISKON:', '-' + up(formatRupiah(transaction.discount_amount)), width));
+      }
+      if (transaction.tax_amount > 0) {
+        const netBase = Math.max(1, transaction.subtotal - (transaction.discount_amount || 0));
+        const ratePercent = Math.round((transaction.tax_amount / netBase) * 100);
+        this.addLine(formatRow(`PPN (${ratePercent}%):`, up(formatRupiah(transaction.tax_amount)), width));
+      }
+
+      this.addLine(dashSep)
+        .bold(true)
+        .textSize('double_h')
+        .addLine(formatRow('TOTAL AKHIR :', up(formatRupiah(transaction.grand_total)), width))
+        .textSize('normal')
+        .bold(false)
+        .addLine(formatRow(`BAYAR (${up(transaction.payment_method)}) :`, up(formatRupiah(cashGiven)), width))
+        .bold(true)
+        .addLine(
+          formatRow(
+            transaction.payment_method === 'TEMPO' ? 'SISA PIUTANG :' : 'KEMBALIAN    :',
+            up(formatRupiah(transaction.payment_method === 'TEMPO' ? Math.max(0, transaction.grand_total - cashGiven) : changeDue)),
+            width
+          )
+        )
+        .bold(false);
+
+      if (transaction.member_remaining_balance !== undefined) {
+        this.addLine(dashSep);
+        if (transaction.payment_method === 'SALDO' && transaction.member_balance_before !== undefined) {
+          this.addLine(formatRow('SALDO AWAL :', up(formatRupiah(transaction.member_balance_before)), width));
+        }
+        this.bold(true)
+          .addLine(formatRow('SISA SALDO :', up(formatRupiah(transaction.member_remaining_balance)), width))
+          .bold(false);
+      }
+
+      if (config.showDiscountSaving && transaction.discount_amount > 0) {
+        this.addLine(dashSep)
+          .alignCenter()
+          .bold(true)
+          .addLine(`*** ANDA HEMAT: ${up(formatRupiah(transaction.discount_amount))} ***`.slice(0, width))
+          .bold(false)
+          .alignLeft()
+          .addLine(dashSep);
+      }
+
+      this.addLine(eqSep).alignCenter();
+      for (const fl of footerLines) {
+        for (const wrappedFl of wrapTextToWidth(up(fl), width)) {
+          this.addLine(wrappedFl);
+        }
+      }
+      if (config.showBarcodeFooter) {
+        this.addLine().addBarcode1D(transaction.receipt_number, is80);
+      }
+      this.cut(config.autoCut);
+      return this.getUint8Array();
+    }
+
+    // =========================================================================
+    // GAYA 2: KOMPAK HEMAT (ECO FAST-FOOD - ULTRA RAPAT 1 BARIS PER ITEM)
+    // =========================================================================
+    if (style === 'compact') {
+      this.alignCenter()
+        .bold(true)
+        .addLine(`* ${storeTitle} *`.slice(0, width))
+        .bold(false);
+      const compactMeta = `${dateStr} ${timeStr}${config.showCashier ? ` | ${transaction.cashier_name || 'Kasir'}` : ''}`;
+      for (const l of wrapTextToWidth(compactMeta, width)) {
+        this.addLine(l);
+      }
+      this.addLine(`#${transaction.receipt_number}`.slice(0, width));
+
+      if (config.showQueueNumber) {
+        this.bold(true).addLine(`ANTRIAN #${queueNo}`).bold(false);
+      }
+      if (showRealCustomer) {
+        const custLine = cleanCustomer + (transaction.member_afdeling ? ` (${transaction.member_afdeling})` : '');
+        this.bold(true).addLine(custLine.slice(0, width)).bold(false);
+      }
+
+      this.alignLeft().addLine(dashSep);
+
+      for (const item of transaction.items) {
+        const amtStr = formatRupiah(item.subtotal_item);
+        const prefix = `${item.qty}x `;
+        const maxName = Math.max(6, width - amtStr.length - prefix.length - 1);
+        this.addLine(formatRow(`${prefix}${item.product_name.slice(0, maxName)}`, amtStr, width));
+      }
+
+      this.addLine(dashSep)
+        .bold(true)
+        .addLine(formatRow(`TOTAL (${totalItemCount}):`, formatRupiah(transaction.grand_total), width))
+        .bold(false)
+        .addLine(formatRow(`Bayar (${transaction.payment_method})`, formatRupiah(cashGiven), width))
+        .bold(true)
+        .addLine(
+          formatRow(
+            transaction.payment_method === 'TEMPO' ? 'Sisa Piutang' : 'Kembali',
+            formatRupiah(transaction.payment_method === 'TEMPO' ? Math.max(0, transaction.grand_total - cashGiven) : changeDue),
+            width
+          )
+        )
+        .bold(false);
+
+      if (transaction.member_remaining_balance !== undefined) {
+        this.addLine(dashSep)
+          .bold(true)
+          .addLine(formatRow('Sisa Saldo', formatRupiah(transaction.member_remaining_balance), width))
+          .bold(false);
+      }
+
+      this.addLine(dashSep).alignCenter();
+      for (const fl of footerLines) {
+        for (const wrappedFl of wrapTextToWidth(fl, width)) {
+          this.addLine(wrappedFl);
+        }
+      }
+      if (config.showBarcodeFooter) {
+        this.bold(true).addLine(`*${transaction.receipt_number}*`.slice(0, width)).bold(false);
+      }
+      this.cut(config.autoCut);
+      return this.getUint8Array();
+    }
+
+    // =========================================================================
+    // GAYA 3: DETAIL RINCI (GROSIR & FAKTUR + KOLOM TANDA TANGAN)
+    // =========================================================================
+    if (style === 'detailed') {
+      this.alignCenter()
+        .bold(true)
+        .textSize('double_h');
+      for (const l of wrapTextToWidth(storeTitle.toUpperCase(), width)) {
+        this.addLine(l);
       }
       this.textSize('normal').bold(false);
-      for (let i = 1; i < headerLines.length; i++) {
-        for (const subLine of wrapTextToWidth(headerLines[i], width)) {
-          this.addLine(subLine);
+      for (const sub of storeSubLines) {
+        for (const l of wrapTextToWidth(sub, width)) {
+          this.addLine(l);
         }
+      }
+      this.bold(true)
+        .addLine('[ FAKTUR PENJUALAN GROSIR & RETAIL ]'.slice(0, width))
+        .bold(false)
+        .addLine(eqSep);
+
+      this.alignLeft()
+        .addLine(formatRow('No. Faktur:', transaction.receipt_number, width))
+        .addLine(formatRow('Waktu Trx:', `${dateStr} ${timeStr}`, width));
+      if (config.showCashier) {
+        this.addLine(formatRow('Kasir:', transaction.cashier_name || 'Kasir', width));
+      }
+      if (showRealCustomer) {
+        this.bold(true).addLine(formatRow('Pelanggan:', cleanCustomer, width)).bold(false);
+      }
+      if (transaction.member_code) {
+        this.addLine(formatRow('NIK:', transaction.member_code, width));
+      }
+      if (transaction.member_afdeling) {
+        this.addLine(formatRow('Afdeling:', transaction.member_afdeling.replace(/•/g, '-'), width));
+      }
+
+      this.addLine(dashSep)
+        .bold(true)
+        .addLine(formatRow('ITEM / HARGA', 'SUBTOTAL', width))
+        .bold(false)
+        .addLine(dashSep);
+
+      for (let i = 0; i < transaction.items.length; i++) {
+        const item = transaction.items[i];
+        this.bold(true);
+        for (const prodLine of wrapTextToWidth(`${i + 1}. ${item.product_name}`, width)) {
+          this.addLine(prodLine);
+        }
+        this.bold(false);
+        const qtyPrice = `   ${item.qty} x @ ${formatRupiah(item.price_applied)}` + (item.is_wholesale ? ' [G]' : '');
+        this.addLine(formatRow(qtyPrice, formatRupiah(item.subtotal_item), width));
+      }
+
+      this.addLine(dashSep)
+        .addLine(formatRow(`Subtotal (${totalItemCount} Item):`, formatRupiah(transaction.subtotal), width));
+      if (transaction.tax_amount > 0) {
+        this.addLine(formatRow('PPN / Pajak:', formatRupiah(transaction.tax_amount), width));
+      }
+      if (transaction.discount_amount > 0) {
+        this.addLine(formatRow('Total Potongan Promo:', '-' + formatRupiah(transaction.discount_amount), width));
+      }
+
+      this.addLine(eqSep)
+        .bold(true)
+        .textSize('double_h')
+        .addLine(formatRow('TOTAL FAKTUR:', formatRupiah(transaction.grand_total), width))
+        .textSize('normal')
+        .bold(false)
+        .addLine(eqSep)
+        .addLine(formatRow(`Bayar (${transaction.payment_method}):`, formatRupiah(cashGiven), width))
+        .bold(true)
+        .addLine(
+          formatRow(
+            transaction.payment_method === 'TEMPO' ? 'Sisa Piutang:' : 'Kembalian:',
+            formatRupiah(transaction.payment_method === 'TEMPO' ? Math.max(0, transaction.grand_total - cashGiven) : changeDue),
+            width
+          )
+        )
+        .bold(false);
+
+      if (transaction.member_remaining_balance !== undefined) {
+        this.addLine(dashSep);
+        if (transaction.payment_method === 'SALDO' && transaction.member_balance_before !== undefined) {
+          this.addLine(formatRow('Saldo Awal:', formatRupiah(transaction.member_balance_before), width));
+        }
+        this.bold(true)
+          .addLine(formatRow('Sisa Saldo Member:', formatRupiah(transaction.member_remaining_balance), width))
+          .bold(false);
+      }
+
+      // Kolom Tanda Tangan (Kasir & Penerima)
+      const half = Math.floor(width / 2);
+      const padCenter = (txt: string, w: number) => {
+        const s = txt.slice(0, w);
+        const leftPad = Math.max(0, Math.floor((w - s.length) / 2));
+        const rightPad = Math.max(0, w - s.length - leftPad);
+        return ' '.repeat(leftPad) + s + ' '.repeat(rightPad);
+      };
+      const kasirLabel = `(${(transaction.cashier_name || 'Kasir').slice(0, half - 4)})`;
+      const penerimaLabel = `( ${'.'.repeat(Math.max(6, half - 8))} )`;
+      this.addLine(dashSep)
+        .addLine(padCenter('Kasir Toko,', half) + padCenter('Penerima,', width - half))
+        .addLine()
+        .addLine()
+        .addLine(padCenter(kasirLabel, half) + padCenter(penerimaLabel, width - half))
+        .addLine(dashSep);
+
+      this.alignCenter();
+      for (const fl of footerLines) {
+        for (const wrappedFl of wrapTextToWidth(fl, width)) {
+          this.addLine(wrappedFl);
+        }
+      }
+      if (config.showBarcodeFooter) {
+        this.addLine().addBarcode1D(transaction.receipt_number, is80);
+      }
+      this.cut(config.autoCut);
+      return this.getUint8Array();
+    }
+
+    // =========================================================================
+    // GAYA 4: MODERN BERSIH (CAFE & BOUTIQUE - OFFICIAL RECEIPT & BLOK TOTAL)
+    // =========================================================================
+    this.alignCenter()
+      .bold(true)
+      .addLine('[ OFFICIAL RECEIPT ]')
+      .textSize('double_h');
+    for (const l of wrapTextToWidth(storeTitle, width)) {
+      this.addLine(l);
+    }
+    this.textSize('normal').bold(false);
+    for (const sub of storeSubLines) {
+      for (const l of wrapTextToWidth(sub, width)) {
+        this.addLine(l);
       }
     }
 
     if (config.showQueueNumber) {
-      this.bold(true)
-        .addLine(`** ANTRIAN: #${transaction.receipt_number.slice(-3)} **`)
-        .bold(false);
+      this.bold(true).addLine(`*** ORDER QUEUE: #${queueNo} ***`).bold(false);
     }
 
-    const timeStr = new Date(transaction.created_at).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
-    const dateStr = new Date(transaction.created_at).toLocaleDateString('id-ID');
-
-    // 2. Metadata
-    this.addLine('='.repeat(width))
+    this.addLine(eqSep)
       .alignLeft()
-      .addLine(formatRow(`No : ${transaction.receipt_number}`, timeStr, width))
-      .addLine(`Tgl: ${dateStr}`);
-
-    if (config.showCashier) {
-      this.addLine(`Ksr: ${(transaction.cashier_name || 'Kasir').slice(0, width - 5)}`);
-    }
-
-    if (transaction.customer_name || transaction.member_id) {
-      const cleanCust = (transaction.customer_name || '').replace(/^Member #/i, '').trim();
-      const custDisplay = cleanCust || `Member ${transaction.member_id}`;
-      this.addLine(`Plg: ${custDisplay.slice(0, width - 5)}`);
-      if (transaction.member_code) {
-        this.addLine(`NIK: ${transaction.member_code}`.slice(0, width));
-      }
-      if (transaction.member_afdeling) {
-        this.addLine(`Afd: ${transaction.member_afdeling.replace(/•/g, '-')}`.slice(0, width));
-      }
-    }
-
-    this.addLine('-'.repeat(width));
-
-    // 3. Items
-    for (let i = 0; i < transaction.items.length; i++) {
-      const item = transaction.items[i];
-      if (style === 'compact') {
-        const amtStr = formatRupiah(item.subtotal_item);
-        const maxName = Math.max(6, width - amtStr.length - `${item.qty}x `.length - 1);
-        const qtyRow = `${item.qty}x ${item.product_name.slice(0, maxName)}`;
-        this.addLine(formatRow(qtyRow, amtStr, width));
-      } else {
-        for (const prodLine of wrapTextToWidth(`${i + 1}. ${item.product_name}`, width)) {
-          this.addLine(prodLine);
-        }
-        const qtyPrice = `  ${item.qty} x ${formatRupiah(item.price_applied)}` + (item.is_wholesale ? ' [G]' : '');
-        this.addLine(formatRow(qtyPrice, formatRupiah(item.subtotal_item), width));
-      }
-    }
-
-    this.addLine('-'.repeat(width));
-
-    // 4. Totals & Calculations
-    this.addLine(formatRow('Subtotal', formatRupiah(transaction.subtotal), width));
-
-    if (config.showDiscountSaving && transaction.discount_amount > 0) {
-      this.addLine(formatRow('Diskon', '-' + formatRupiah(transaction.discount_amount), width));
-    }
-
-    if (transaction.tax_amount > 0) {
-      const netBase = Math.max(1, transaction.subtotal - (transaction.discount_amount || 0));
-      const ratePercent = Math.round((transaction.tax_amount / netBase) * 100);
-      this.addLine(formatRow(`PPN (${ratePercent}%)`, formatRupiah(transaction.tax_amount), width));
-    }
-
-    this.bold(true)
-      .textSize('double_h')
-      .addLine(formatRow('TOTAL', formatRupiah(transaction.grand_total), width))
-      .textSize('normal')
-      .bold(false);
-
-    this.addLine(formatRow(`Bayar (${transaction.payment_method})`, formatRupiah(transaction.cash_given), width))
+      .addLine(formatRow(`TRX: #${transaction.receipt_number}`, timeStr, width))
       .addLine(
         formatRow(
-          transaction.payment_method === 'TEMPO' ? 'Sisa Piutang' : 'Kembalian',
-          formatRupiah(
-            transaction.payment_method === 'TEMPO'
-              ? Math.max(0, transaction.grand_total - (transaction.cash_given || 0))
-              : transaction.change_returned
-          ),
+          `Tgl: ${dateStr}`,
+          config.showCashier ? `Kasir: ${(transaction.cashier_name || 'Kasir').slice(0, 14)}` : transaction.payment_method,
           width
         )
       );
 
+    if (showRealCustomer) {
+      this.bold(true).addLine(`Plg: ${cleanCustomer}`.slice(0, width)).bold(false);
+    }
+    if (transaction.member_code) {
+      this.addLine(`NIK: ${transaction.member_code}`.slice(0, width));
+    }
+    if (transaction.member_afdeling) {
+      this.addLine(`Afd: ${transaction.member_afdeling.replace(/•/g, '-')}`.slice(0, width));
+    }
+
+    this.addLine(dashSep);
+
+    // Format item Modern (Nama + Subtotal di baris 1, Qty x @ Harga di baris 2)
+    for (const item of transaction.items) {
+      const subStr = formatRupiah(item.subtotal_item);
+      const nameLines = wrapTextToWidth(item.product_name, Math.max(10, width - subStr.length - 1));
+      this.bold(true);
+      this.addLine(formatRow(nameLines[0] || item.product_name, subStr, width));
+      for (let k = 1; k < nameLines.length; k++) {
+        this.addLine(nameLines[k]);
+      }
+      this.bold(false);
+      const qtyLine = `  ${item.qty}x @ ${formatRupiah(item.price_applied)}` + (item.is_wholesale ? ' [Grosir]' : '');
+      this.addLine(qtyLine.slice(0, width));
+    }
+
+    this.addLine(dashSep)
+      .addLine(formatRow(`Subtotal (${totalItemCount} Item)`, formatRupiah(transaction.subtotal), width));
+
+    if (transaction.discount_amount > 0) {
+      this.addLine(formatRow('Diskon Promo', '-' + formatRupiah(transaction.discount_amount), width));
+    }
+    if (transaction.tax_amount > 0) {
+      this.addLine(formatRow('PPN', formatRupiah(transaction.tax_amount), width));
+    }
+
+    this.addLine(eqSep)
+      .bold(true)
+      .textSize('double_h')
+      .addLine(formatRow('TOTAL BAYAR', formatRupiah(transaction.grand_total), width))
+      .textSize('normal')
+      .bold(false)
+      .addLine(eqSep)
+      .addLine(formatRow(`Bayar (${transaction.payment_method})`, formatRupiah(cashGiven), width))
+      .bold(true)
+      .addLine(
+        formatRow(
+          transaction.payment_method === 'TEMPO' ? 'Sisa Piutang' : 'Kembalian',
+          formatRupiah(transaction.payment_method === 'TEMPO' ? Math.max(0, transaction.grand_total - cashGiven) : changeDue),
+          width
+        )
+      )
+      .bold(false);
+
     if (transaction.member_remaining_balance !== undefined) {
-      this.addLine('-'.repeat(width));
+      this.addLine(dashSep);
       if (transaction.payment_method === 'SALDO' && transaction.member_balance_before !== undefined) {
         this.addLine(formatRow('Saldo Awal', formatRupiah(transaction.member_balance_before), width));
       }
       this.bold(true)
-        .addLine(formatRow('Sisa Saldo', formatRupiah(transaction.member_remaining_balance), width))
+        .addLine(formatRow('Sisa Saldo Member', formatRupiah(transaction.member_remaining_balance), width))
         .bold(false);
     }
 
     if (config.showDiscountSaving && transaction.discount_amount > 0) {
       this.alignCenter()
         .bold(true)
-        .addLine(`* HEMAT: ${formatRupiah(transaction.discount_amount)} *`.slice(0, width))
+        .addLine(`* Anda Berhasil Hemat ${formatRupiah(transaction.discount_amount)}! *`.slice(0, width))
         .bold(false)
         .alignLeft();
     }
 
-    this.addLine('='.repeat(width));
-
-    // 5. Footer Area
-    this.alignCenter();
-    const footerLines = (config.footerText || 'Terima kasih atas kunjungan Anda!').split('\n');
+    this.addLine(dashSep).alignCenter();
     for (const fl of footerLines) {
       for (const wrappedFl of wrapTextToWidth(fl, width)) {
         this.addLine(wrappedFl);
       }
     }
-
     if (config.showBarcodeFooter) {
-      this.addLine(`[ ${transaction.receipt_number} ]`.slice(0, width));
+      this.addLine().addBarcode1D(transaction.receipt_number, is80);
     }
-
     this.cut(config.autoCut);
 
     return this.getUint8Array();
@@ -357,6 +703,69 @@ export class ESCPOSBuilder {
   getUint8Array(): Uint8Array {
     return new Uint8Array(this.buffer);
   }
+}
+
+// Konversi kalibrasi paperWidth & printableWidthMm di Pengaturan Printer menjadi jumlah kolom karakter ESC/POS
+function resolveEscposColumns(config?: Partial<PrinterConfig>): number {
+  const is80 = config?.paperWidth === '80mm';
+  const mm = Number(config?.printableWidthMm) || 0;
+  if (is80) {
+    if (mm > 0 && mm <= 68) return 42; // Aman Rapat (76mm / TM-U220 / TM-T82 72mm)
+    return 48; // Standar Penuh 80mm Thermal (576-dot = 48 kolom full kiri-kanan)
+  }
+  if (mm > 0 && mm <= 42) return 30;
+  return 32; // Standar Penuh 58mm Thermal (384-dot = 32 kolom)
+}
+
+// Konversi logo URL/DataURL menjadi bitmap raster 1-bit ESC/POS (GS v 0) bila Tampilkan Logo diaktifkan
+async function loadLogoBitmapForEscpos(
+  logoUrl: string,
+  maxWidthDots: number
+): Promise<{ width: number; height: number; data: Uint8Array } | null> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  if (!logoUrl || /images\.unsplash\.com/i.test(logoUrl)) return null;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), 2000);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      clearTimeout(timer);
+      try {
+        const maxH = 120;
+        const scale = Math.min(1, maxWidthDots / Math.max(1, img.width), maxH / Math.max(1, img.height));
+        const w = Math.max(8, Math.floor((img.width * scale) / 8) * 8);
+        const h = Math.max(8, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(null);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        const pixels = ctx.getImageData(0, 0, w, h).data;
+        const widthBytes = w / 8;
+        const out = new Uint8Array(widthBytes * h);
+        for (let y = 0; y < h; y++) {
+          for (let x = 0; x < w; x++) {
+            const idx = (y * w + x) * 4;
+            const lum = 0.299 * pixels[idx] + 0.587 * pixels[idx + 1] + 0.114 * pixels[idx + 2];
+            if (pixels[idx + 3] > 128 && lum < 165) {
+              out[y * widthBytes + (x >> 3)] |= 0x80 >> (x & 7);
+            }
+          }
+        }
+        resolve({ width: w, height: h, data: out });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => {
+      clearTimeout(timer);
+      resolve(null);
+    };
+    img.src = logoUrl;
+  });
 }
 
 // Helper word-wrap agar teks header/nama barang/footer tidak terpotong tengah kata pada kertas 58mm (32 kolom)
@@ -968,6 +1377,59 @@ function buildReceiptBarcodeSvg(code: string, is80: boolean): string {
 }
 
 /**
+ * Kirim RAW ESC/POS langsung ke Windows Printer Spooler di PC Server LAN (/api/lan/print-raw)
+ * Menggunakan font hardware asli mesin printer (persis iPos 5: tajam, 0 garis putih hilang, 0 pop-up, otomatis sharing ke PC Client!)
+ */
+async function tryPrintRawViaLanServer(rawBytes: Uint8Array): Promise<{ success: boolean; message: string } | null> {
+  if (typeof window === 'undefined') return null;
+  let baseUrl = '';
+  try {
+    if (window.location.port === '5858') {
+      baseUrl = window.location.origin;
+    } else {
+      const savedLan = localStorage.getItem('ketoko_lan_config');
+      if (savedLan) {
+        const parsed = JSON.parse(savedLan);
+        if ((parsed.mode === 'CLIENT' || parsed.mode === 'SERVER') && parsed.serverUrl) {
+          baseUrl = String(parsed.serverUrl).replace(/\/+$/, '');
+        }
+      }
+    }
+  } catch {}
+  if (!baseUrl) return null;
+
+  try {
+    const chunks: string[] = [];
+    const CHUNK = 8192;
+    for (let i = 0; i < rawBytes.length; i += CHUNK) {
+      const slice = rawBytes.subarray(i, i + CHUNK);
+      let s = '';
+      for (let j = 0; j < slice.length; j++) s += String.fromCharCode(slice[j]);
+      chunks.push(s);
+    }
+    const base64 = btoa(chunks.join(''));
+    const controller = new AbortController();
+    const tid = setTimeout(() => controller.abort(), 15000);
+    const res = await fetch(`${baseUrl}/api/lan/print-raw`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base64 }),
+      signal: controller.signal
+    });
+    clearTimeout(tid);
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    if (data && data.status === 'success') {
+      return {
+        success: true,
+        message: `Struk RAW tercetak persis Preview ke "${data.printer || 'Default Printer'}" (0 Garis Putus & Tanpa Pop-up)!`
+      };
+    }
+  } catch {}
+  return null;
+}
+
+/**
  * Cetak Struk Kasir Thermal 58mm/80mm via Driver Printer Windows (POS-58 / POS-80 / Epson / Xprinter)
  * Presisi sesuai lebar elemen pemanas printhead (default 45mm pada kertas 58mm, rata kiri margin 0 agar kanan tidak pernah terpotong)
  * serta mendukung penuh 4 gaya desain di Pengaturan Printer: classic, modern, detailed, dan compact.
@@ -978,6 +1440,28 @@ export async function printThermalReceiptSpooler(
 ): Promise<{ success: boolean; message: string }> {
   try {
     const transaction = await enrichTransactionMemberData(rawTransaction);
+
+    // Prioritas #1 saat berjalan lewat Server LAN (:5858): kirim RAW ESC/POS langsung ke Windows Spooler
+    // Mode default GRAPHIC_PREVIEW menggambar 100% persis Live Preview (box hitam TOTAL BAYAR, QR/Barcode, border, 576-dot penuh)
+    // ke raster 1-bit GS v 0 sehingga 0 garis putih putus, 0 pop-up, dan otomatis sharing ke PC Client!
+    try {
+      let rawBytes: Uint8Array | null = null;
+      if (config.rawPrintMode !== 'TEXT_ONLY') {
+        rawBytes = await buildReceiptRasterEscpos(transaction, config);
+      }
+      if (!rawBytes) {
+        const logoRaster =
+          config.showLogo && config.logoUrl
+            ? await loadLogoBitmapForEscpos(config.logoUrl, config.paperWidth === '80mm' ? 280 : 192)
+            : null;
+        const builder = new ESCPOSBuilder({ paperWidth: config.paperWidth === '80mm' ? 80 : 58 });
+        rawBytes = builder.buildConfiguredReceipt(transaction, config, logoRaster);
+      }
+      const rawRes = await tryPrintRawViaLanServer(rawBytes);
+      if (rawRes && rawRes.success) {
+        return rawRes;
+      }
+    } catch {}
     const is80 = config.paperWidth === '80mm';
     const defaultWidthMm = is80 ? 72 : 43.5;
     const rawCfgWidth = Number(config.printableWidthMm);
@@ -1431,9 +1915,10 @@ export async function printThermalReceiptSpooler(
  */
 export async function printThermalTestSpooler(config: PrinterConfig): Promise<{ success: boolean; message: string }> {
   const isKop = /koperasi/i.test(config.headerText || '');
+  const isAcStore = /tumbuh\s*makmur|\bac\b/i.test(config.headerText || '');
   const sampleTrx: Transaction = {
     id: 'TEST-THERMAL-WIN',
-    receipt_number: 'TRX-20261127-0154',
+    receipt_number: 'TRX-20261204-0042',
     cashier_id: 'USR-01',
     cashier_name: isKop ? 'SATRIA HARDIANSYAH' : 'Kasir Utama',
     branch_id: 'BR-01',
@@ -1475,7 +1960,8 @@ export async function printThermalTestSpooler(config: PrinterConfig): Promise<{ 
             subtotal_item: 28000
           }
         ]
-      : [
+      : isAcStore
+      ? [
           {
             product_id: '101962',
             product_name: 'PIPA AC EMERXON 1/4-3/8',
@@ -1496,14 +1982,56 @@ export async function printThermalTestSpooler(config: PrinterConfig): Promise<{ 
             is_wholesale: false,
             subtotal_item: 66000
           }
+        ]
+      : [
+          {
+            product_id: 'BRG-001',
+            product_name: 'Minyak Goreng Tropical 2L',
+            qty: 2,
+            unit: 'Pcs',
+            buy_price: 31000,
+            price_applied: 34000,
+            is_wholesale: false,
+            subtotal_item: 68000
+          },
+          {
+            product_id: 'BRG-002',
+            product_name: 'Beras Ramos Super 5kg',
+            qty: 1,
+            unit: 'Sak',
+            buy_price: 60000,
+            price_applied: 65000,
+            is_wholesale: false,
+            subtotal_item: 65000
+          },
+          {
+            product_id: 'BRG-003',
+            product_name: 'Kopi Kapal Api Spesial 165g',
+            qty: 3,
+            unit: 'Pcs',
+            buy_price: 11000,
+            price_applied: 12500,
+            is_wholesale: false,
+            subtotal_item: 37500
+          },
+          {
+            product_id: 'BRG-004',
+            product_name: 'Indomie Goreng Original',
+            qty: 5,
+            unit: 'Bks',
+            buy_price: 2800,
+            price_applied: 3100,
+            is_wholesale: false,
+            subtotal_item: 15500
+          }
         ],
-    subtotal: isKop ? 62000 : 2816000,
-    discount_amount: isKop ? 0 : 16000,
+    subtotal: isKop ? 62000 : isAcStore ? 2816000 : 186000,
+    discount_amount: isKop ? 0 : isAcStore ? 16000 : 3500,
     tax_amount: 0,
-    grand_total: isKop ? 62000 : 2800000,
+    grand_total: isKop ? 62000 : isAcStore ? 2800000 : 182500,
     payment_method: isKop ? 'SALDO' : 'CASH',
-    cash_given: isKop ? 62000 : 2800000,
-    change_returned: 0,
+    cash_given: isKop ? 62000 : isAcStore ? 2800000 : 200000,
+    change_returned: isKop ? 0 : isAcStore ? 0 : 17500,
     synced: true,
     created_at: new Date().toISOString()
   };

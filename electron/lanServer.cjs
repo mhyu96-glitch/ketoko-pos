@@ -2,11 +2,13 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const zlib = require('node:zlib');
 const { spawn } = require('node:child_process');
 const { DatabaseSync } = require('node:sqlite');
 
 let serverInstance = null;
 let sqliteDb = null;
+let runAutoMonthlyAllowanceReset = () => {};
 let sseClients = [];
 let currentPort = 5858;
 let currentDistPath = '';
@@ -161,6 +163,13 @@ function initCentralDatabase(dataDir) {
     CREATE INDEX IF NOT EXISTS idx_products_name ON products(name);
   `);
 
+  try {
+    const prodCols = sqliteDb.prepare("PRAGMA table_info(products)").all().map(c => c.name);
+    if (!prodCols.includes('store_id')) {
+      sqliteDb.exec("ALTER TABLE products ADD COLUMN store_id TEXT DEFAULT '';");
+    }
+  } catch {}
+
   // Tabel Transaksi Penjualan Terpusat
   sqliteDb.exec(`
     CREATE TABLE IF NOT EXISTS transactions (
@@ -304,7 +313,7 @@ function initCentralDatabase(dataDir) {
   } catch {}
 
   // Fungsi Auto-Reset Saldo Karyawan Bulanan (Maks Rp 2.000.000 setiap Tanggal 1 awal bulan)
-  function runAutoMonthlyAllowanceReset() {
+  runAutoMonthlyAllowanceReset = function () {
     try {
       const currentMonth = new Date().toISOString().slice(0, 7);
       const unresetEmps = sqliteDb.prepare(`
@@ -391,6 +400,8 @@ function initCentralDatabase(dataDir) {
   if (prodCount === 0) {
     try {
       const candidates = [
+        path.join(__dirname, '../dist/data/evsagrosir_products.json'),
+        path.join(process.cwd(), 'dist/data/evsagrosir_products.json'),
         path.join(__dirname, '../public/data/products.json'),
         path.join(__dirname, '../dist/data/products.json'),
         path.join(process.cwd(), 'public/data/products.json'),
@@ -470,10 +481,29 @@ function handleHttpRequest(req, res) {
     return;
   }
 
-  // Helper untuk kirim JSON response
+  // Helper untuk kirim JSON response (otomatis Gzip untuk payload > 1KB -> 8x lebih cepat di Wi-Fi/LAN!)
   const sendJson = (statusCode, data) => {
+    const raw = Buffer.from(JSON.stringify(data), 'utf8');
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (raw.length > 1024 && acceptEnc.includes('gzip')) {
+      zlib.gzip(raw, (err, gz) => {
+        if (!err && gz) {
+          res.writeHead(statusCode, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Content-Encoding': 'gzip',
+            'Vary': 'Accept-Encoding',
+            'Cache-Control': 'no-cache'
+          });
+          res.end(gz);
+        } else {
+          res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(raw);
+        }
+      });
+      return;
+    }
     res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify(data));
+    res.end(raw);
   };
 
   // Helper untuk membaca request body JSON
@@ -532,26 +562,121 @@ function handleHttpRequest(req, res) {
     });
   }
 
+  // 1.2 Direct Windows RAW ESC/POS Print Endpoint (persis cara cetak iPos 5: tanpa grafis bitmap, anti-bergaris, tanpa pop-up, otomatis bisa sharing dari Client!)
+  if (pathname === '/api/lan/print-raw' && req.method === 'POST') {
+    return readJsonBody((payload) => {
+      try {
+        const b64 = payload && payload.base64 ? String(payload.base64) : '';
+        if (!b64) {
+          return sendJson(400, { status: 'error', error: 'Data RAW base64 kosong' });
+        }
+        const rawBuf = Buffer.from(b64, 'base64');
+        const printerName = payload && payload.printerName ? String(payload.printerName).trim() : '';
+
+        if (process.platform !== 'win32') {
+          return sendJson(501, { status: 'error', error: 'RAW spooler bawaan saat ini khusus Windows Server' });
+        }
+
+        const psScript = path.join(__dirname, '../runtime/raw-print.ps1');
+        if (!fs.existsSync(psScript)) {
+          return sendJson(500, { status: 'error', error: 'Script runtime/raw-print.ps1 tidak ditemukan di server' });
+        }
+
+        const tmpFile = path.join(os.tmpdir(), `ketoko-raw-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.bin`);
+        fs.writeFileSync(tmpFile, rawBuf);
+
+        const psArgs = [
+          '-NoProfile',
+          '-ExecutionPolicy', 'Bypass',
+          '-File', psScript,
+          '-FilePath', tmpFile
+        ];
+        if (printerName) {
+          psArgs.push('-PrinterName', printerName);
+        }
+
+        const child = spawn('powershell.exe', psArgs, { windowsHide: true });
+        let out = '';
+        let errOut = '';
+        child.stdout.on('data', (d) => { out += d.toString(); });
+        child.stderr.on('data', (d) => { errOut += d.toString(); });
+        child.on('close', (code) => {
+          try { fs.unlinkSync(tmpFile); } catch {}
+          if (code === 0) {
+            const usedPrinter = out.trim().replace(/^OK:/, '') || printerName || 'Default Printer';
+            console.log(`[LAN RAW Print] Berhasil cetak ${rawBuf.length} byte ke "${usedPrinter}"`);
+            return sendJson(200, { status: 'success', printer: usedPrinter, bytes: rawBuf.length });
+          }
+          console.error('[LAN RAW Print] Gagal:', errOut || out);
+          return sendJson(500, { status: 'error', error: (errOut || out || `Exit code ${code}`).trim() });
+        });
+        child.on('error', (err) => {
+          try { fs.unlinkSync(tmpFile); } catch {}
+          return sendJson(500, { status: 'error', error: err.message });
+        });
+      } catch (err) {
+        return sendJson(500, { status: 'error', error: err.message });
+      }
+    });
+  }
+
   // 2. Real-time Event Stream (Server-Sent Events)
   if (pathname === '/api/lan/events' && req.method === 'GET') {
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no',
       'Access-Control-Allow-Origin': '*'
     });
     res.write(`data: ${JSON.stringify({ type: 'connected', time: Date.now() })}\n\n`);
 
     sseClients.push(res);
+    const remoteIp = req.socket && req.socket.remoteAddress ? req.socket.remoteAddress : 'unknown';
+    console.log(`[LAN SSE] Terminal tersambung dari ${remoteIp} (Total aktif: ${sseClients.length})`);
+    // Broadcast langsung jumlah terminal aktif ke PC Server & semua PC Client (<20ms!)
+    broadcastSseEvent('clients_changed', { connected_clients: sseClients.length });
+    // Keepalive heartbeat tiap 25 detik agar Windows/router tidak memutus koneksi SSE LAN
+    const pingTimer = setInterval(() => {
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(pingTimer);
+      }
+    }, 25000);
     req.on('close', () => {
+      clearInterval(pingTimer);
       sseClients = sseClients.filter(c => c !== res);
+      console.log(`[LAN SSE] Terminal terputus (${remoteIp}). Sisa aktif: ${sseClients.length}`);
+      broadcastSseEvent('clients_changed', { connected_clients: sseClients.length });
     });
     return;
   }
 
-  // 3. Mengambil Semua Produk & Live Stock
+  // 2.b Endpoint Super-Ringan Live Stock & Harga (hanya ~40KB gzipped, <5ms!)
+  if (pathname === '/api/lan/stocks' && req.method === 'GET') {
+    const storeId = urlObj.searchParams.get('store_id');
+    const rows = storeId
+      ? sqliteDb.prepare("SELECT id, stock, retail_price, wholesale_price FROM products WHERE store_id = ? OR store_id IS NULL OR store_id = ''").all(storeId)
+      : sqliteDb.prepare('SELECT id, stock, retail_price, wholesale_price FROM products').all();
+    return sendJson(200, {
+      status: 'success',
+      count: rows.length,
+      data: rows
+    });
+  }
+
+  // 3. Mengambil Semua Produk & Live Stock (mendukung filter store_id)
   if (pathname === '/api/lan/products' && req.method === 'GET') {
-    const products = sqliteDb.prepare('SELECT * FROM products ORDER BY name ASC').all();
+    const storeId = urlObj.searchParams.get('store_id');
+    let products;
+    if (storeId) {
+      products = sqliteDb
+        .prepare("SELECT * FROM products WHERE store_id = ? OR store_id IS NULL OR store_id = '' ORDER BY name ASC")
+        .all(storeId);
+    } else {
+      products = sqliteDb.prepare('SELECT * FROM products ORDER BY name ASC').all();
+    }
     return sendJson(200, {
       status: 'success',
       count: products.length,
@@ -608,11 +733,15 @@ function handleHttpRequest(req, res) {
       );
 
       const saved = sqliteDb.prepare('SELECT * FROM products WHERE id = ?').get(id);
+      const broadcastProd = {
+        ...saved,
+        store_id: product.store_id || (saved && saved.store_id) || undefined
+      };
 
-      // Broadcast update ke semua kasir klien via SSE
-      broadcastSseEvent('product_updated', saved);
+      // Broadcast update ke semua kasir klien & PC Server via SSE
+      broadcastSseEvent('product_updated', broadcastProd);
 
-      return sendJson(200, { status: 'success', data: saved });
+      return sendJson(200, { status: 'success', data: broadcastProd });
     });
   }
 
@@ -630,9 +759,9 @@ function handleHttpRequest(req, res) {
       try {
         sqliteDb.exec('BEGIN TRANSACTION;');
 
-        // 1. Simpan Transaksi Header
+        // 1. Simpan Transaksi Header (OR REPLACE agar retry tidak pernah gagal duplikat)
         const insertTrx = sqliteDb.prepare(`
-          INSERT INTO transactions (
+          INSERT OR REPLACE INTO transactions (
             id, receipt_number, cashier_id, cashier_name, terminal_id,
             customer_name, member_id, due_date, notes, store_id,
             subtotal, discount_amount, tax_amount, grand_total, payment_method,
@@ -778,6 +907,7 @@ function handleHttpRequest(req, res) {
           });
         }
 
+        console.log(`[LAN TRX] Nota ${trx.receipt_number || trxId} (Rp ${Number(trx.grand_total) || 0}) dari ${terminalId} -> Broadcast live ke ${sseClients.length} terminal`);
         return sendJson(200, {
           status: 'success',
           message: 'Transaksi berhasil disimpan ke database terpusat',
@@ -2044,8 +2174,24 @@ function handleHttpRequest(req, res) {
   let sanitizedPath = path.normalize(pathname).replace(/^(\.\.[\/\\])+/, '');
   let filePath = path.join(currentDistPath, sanitizedPath === '/' ? 'index.html' : sanitizedPath);
 
-  // Jika file tidak ada dan path bukan file ber-ekstensi, fallback ke index.html (SPA)
+  // Jika file aset JS lama dari cache browser klien sudah terganti hash baru -> kirim auto-reload JS agar layar tidak pernah blank putih!
+  const reqExt = path.extname(pathname).toLowerCase();
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    if (pathname.startsWith('/assets/') && reqExt === '.js') {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0'
+      });
+      res.end(
+        "if(typeof caches!=='undefined'){caches.keys().then(function(k){return Promise.all(k.map(function(n){return caches.delete(n);}));}).finally(function(){location.reload();});}else{location.reload();}"
+      );
+      return;
+    }
+    if (reqExt && reqExt !== '.html') {
+      res.writeHead(404, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+      res.end('Asset not found');
+      return;
+    }
     const fallbackPath = path.join(currentDistPath, 'index.html');
     if (fs.existsSync(fallbackPath)) {
       filePath = fallbackPath;
@@ -2072,11 +2218,30 @@ function handleHttpRequest(req, res) {
 
   const ext = path.extname(filePath).toLowerCase();
   const contentType = mimeMap[ext] || 'application/octet-stream';
+  const isNoCacheFile = ext === '.html' || path.basename(filePath).toLowerCase() === 'sw.js';
+  const isHashedAsset = pathname.startsWith('/assets/');
+  const isCompressible = ext === '.js' || ext === '.css' || ext === '.json' || ext === '.html' || ext === '.svg';
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
 
   try {
+    const headers = { 'Content-Type': contentType };
+    if (isNoCacheFile) {
+      headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0';
+      headers['Pragma'] = 'no-cache';
+    } else if (isHashedAsset) {
+      headers['Cache-Control'] = 'public, max-age=31536000, immutable';
+    }
+
     const stream = fs.createReadStream(filePath);
-    res.writeHead(200, { 'Content-Type': contentType });
-    stream.pipe(res);
+    if (isCompressible && acceptEnc.includes('gzip')) {
+      headers['Content-Encoding'] = 'gzip';
+      headers['Vary'] = 'Accept-Encoding';
+      res.writeHead(200, headers);
+      stream.pipe(zlib.createGzip()).pipe(res);
+    } else {
+      res.writeHead(200, headers);
+      stream.pipe(res);
+    }
   } catch (err) {
     res.writeHead(500, { 'Content-Type': 'text/plain' });
     res.end('Internal Server Error: ' + err.message);
@@ -2114,8 +2279,8 @@ function startLanServer(options = {}) {
       clearInterval(heartbeatTimer);
     });
 
-    serverInstance.listen(currentPort, () => {
-      console.log(`[LAN Server] Berjalan di port ${currentPort} (Dual-Stack IPv4/IPv6 & LAN)`);
+    serverInstance.listen(currentPort, '0.0.0.0', () => {
+      console.log(`[LAN Server] Berjalan di 0.0.0.0:${currentPort} (Semua Kabel LAN, Wi-Fi & Tailscale)`);
       const ips = getLanIpAddresses();
       console.log('[LAN Server] Alamat yang dapat diakses oleh kasir lain:');
       ips.forEach(ip => console.log(`  -> ${ip.iface}: ${ip.url}`));

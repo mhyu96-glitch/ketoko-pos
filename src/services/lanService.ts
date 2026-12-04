@@ -44,7 +44,44 @@ class LanService {
 
   constructor() {
     this.config = this.loadConfig();
+    // Deteksi sinkron instan jika dibuka lewat port LAN Server (:5858) agar SSE langsung aktif saat mount
+    if (this.isRunningOnLanServerPort()) {
+      const origin = window.location.origin.replace(/\/+$/, '');
+      const nextMode: LanMode = this.config.mode === 'SERVER' ? 'SERVER' : 'CLIENT';
+      const changed = this.config.mode !== nextMode || this.config.serverUrl !== origin;
+      this.config = { ...this.config, mode: nextMode, serverUrl: origin };
+      this.isOnlineWithServer = true;
+      if (changed) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
+        } catch {}
+      }
+    }
     this.autoDetectServerIfBrowser().catch(() => {});
+  }
+
+  private isRunningOnLanServerPort(): boolean {
+    if (typeof window === 'undefined' || !window.location) return false;
+    return window.location.port === '5858';
+  }
+
+  /**
+   * Mengembalikan alamat LAN Server yang paling akurat:
+   * - Saat dibuka lewat port :5858 (baik PC Server localhost:5858 maupun PC Client 192.168.x.x:5858),
+   *   SELALU pakai window.location.origin agar tidak salah tembak IP default 192.168.1.100!
+   * - Saat mode SERVER di luar port 5858, pakai http://127.0.0.1:5858.
+   */
+  public getEffectiveServerUrl(explicitUrl?: string): string {
+    if (explicitUrl && explicitUrl.trim()) {
+      return explicitUrl.trim().replace(/\/+$/, '');
+    }
+    if (this.isRunningOnLanServerPort()) {
+      return window.location.origin.replace(/\/+$/, '');
+    }
+    if (this.config.mode === 'SERVER') {
+      return 'http://127.0.0.1:5858';
+    }
+    return (this.config.serverUrl || 'http://127.0.0.1:5858').replace(/\/+$/, '');
   }
 
   /**
@@ -52,7 +89,7 @@ class LanService {
    */
   public async autoDetectServerIfBrowser(): Promise<boolean> {
     if (typeof window === 'undefined' || !window.location || !window.location.origin) return false;
-    const origin = window.location.origin;
+    const origin = window.location.origin.replace(/\/+$/, '');
     if (origin.startsWith('file:') || origin === 'null') return false;
 
     try {
@@ -66,15 +103,14 @@ class LanService {
 
       if (res.ok) {
         const data = await res.json().catch(() => null);
-        if (data && (data.running || data.port !== undefined || data.ips)) {
-          if (this.config.mode === 'STANDALONE' || this.config.serverUrl !== origin) {
+        if (data && (data.running || data.port !== undefined || data.ips || data.ip_addresses)) {
+          this.isOnlineWithServer = true;
+          const nextMode: LanMode = this.config.mode === 'SERVER' ? 'SERVER' : 'CLIENT';
+          if (this.config.mode !== nextMode || this.config.serverUrl !== origin) {
             console.log('[LanService] Berhasil mendeteksi server Ketoko pada domain/origin:', origin);
-            this.config.mode = 'CLIENT';
-            this.config.serverUrl = origin;
-            this.saveConfig(this.config);
-            this.isOnlineWithServer = true;
-            return true;
+            this.saveConfig({ mode: nextMode, serverUrl: origin });
           }
+          return true;
         }
       }
     } catch {}
@@ -91,8 +127,32 @@ class LanService {
     return { ...DEFAULT_CONFIG };
   }
 
+  public normalizeServerUrl(raw: string): string {
+    let s = String(raw || '').trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) {
+      s = 'http://' + s;
+    }
+    s = s.replace(/\/+$/, '');
+    // Jika alamat IP/host tidak menyertakan port, otomatis tambahkan :5858
+    try {
+      const u = new URL(s);
+      if (!u.port && /^(localhost|\d{1,3}(?:\.\d{1,3}){3})$/i.test(u.hostname)) {
+        u.port = '5858';
+        return u.origin;
+      }
+      return u.origin;
+    } catch {
+      return s;
+    }
+  }
+
   public saveConfig(updates: Partial<LanConfig>): LanConfig {
-    this.config = { ...this.config, ...updates };
+    const cleanUpdates = { ...updates };
+    if (cleanUpdates.serverUrl) {
+      cleanUpdates.serverUrl = this.normalizeServerUrl(cleanUpdates.serverUrl);
+    }
+    this.config = { ...this.config, ...cleanUpdates };
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.config));
       window.dispatchEvent(new CustomEvent('ketoko_lan_config_updated', { detail: this.config }));
@@ -113,7 +173,7 @@ class LanService {
   }
 
   public isLanActive(): boolean {
-    return this.config.mode === 'CLIENT' || this.config.mode === 'SERVER' || this.isOnlineWithServer;
+    return this.isRunningOnLanServerPort() || this.config.mode === 'CLIENT' || this.config.mode === 'SERVER' || this.isOnlineWithServer;
   }
 
   public getIsConnected(): boolean {
@@ -129,7 +189,7 @@ class LanService {
     status?: any;
     error?: string;
   }> {
-    const cleanUrl = serverUrl.replace(/\/+$/, '');
+    const cleanUrl = this.normalizeServerUrl(serverUrl) || this.getEffectiveServerUrl();
     const startTime = performance.now();
 
     try {
@@ -157,13 +217,13 @@ class LanService {
       return {
         success: false,
         latencyMs,
-        error: err.name === 'AbortError' ? 'Koneksi timeout (Server tidak merespons)' : err.message
+        error: err.name === 'AbortError' ? 'Koneksi timeout (Server tidak merespons / Firewall Port 5858 tertutup)' : err.message
       };
     }
   }
 
   /**
-   * Mengambil status server lokal dari Electron main process jika aplikasi berjalan di desktop Electron
+   * Mengambil status server lokal dari Electron main process ATAU langsung via HTTP /api/lan/status (Chrome/Browser)
    */
   public async getLocalElectronServerStatus(): Promise<LanServerStatus | null> {
     try {
@@ -180,15 +240,71 @@ class LanService {
     } catch (err) {
       console.warn('[LanService] Error fetching electron lan status:', err);
     }
+
+    // Fallback HTTP langsung ke LAN Server (:5858) agar Chrome/Browser juga menampilkan IP & jumlah kasir terhubung!
+    try {
+      const baseUrl = this.getEffectiveServerUrl();
+      if (baseUrl && !baseUrl.startsWith('file:')) {
+        const controller = new AbortController();
+        const tid = setTimeout(() => controller.abort(), 3000);
+        const res = await fetch(`${baseUrl}/api/lan/status`, {
+          signal: controller.signal,
+          headers: { 'Cache-Control': 'no-cache' }
+        });
+        clearTimeout(tid);
+        if (res.ok) {
+          const data = await res.json();
+          const rawIps = Array.isArray(data.ip_addresses) ? data.ip_addresses : (Array.isArray(data.ips) ? data.ips : []);
+          return {
+            status: data.status || 'online',
+            running: true,
+            port: data.port || 5858,
+            ips: rawIps,
+            connectedClients: Number(data.connected_clients ?? data.connectedClients ?? 0),
+            total_products: data.total_products,
+            total_transactions: data.total_transactions,
+            store_profile: data.store_profile
+          };
+        }
+      }
+    } catch {}
     return null;
   }
 
   /**
-   * Ambil seluruh produk dari server pusat (untuk mode Klien)
+   * Ambil stok & harga ringan dari server pusat (~40KB gzipped, <5ms!) tanpa download ulang 4.900 produk penuh
    */
-  public async fetchCentralProducts(serverUrl: string = this.config.serverUrl): Promise<Product[]> {
-    const cleanUrl = serverUrl.replace(/\/+$/, '');
-    const res = await fetch(`${cleanUrl}/api/lan/products`, {
+  public async fetchCentralStocks(
+    serverUrl?: string,
+    storeId?: string
+  ): Promise<Array<{ id: string; stock: number; retail_price?: number; wholesale_price?: number }>> {
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
+    const activeStore = storeId || (typeof window !== 'undefined' ? localStorage.getItem('ketoko_active_store_id') || '' : '');
+    const query = activeStore ? `?store_id=${encodeURIComponent(activeStore)}` : '';
+    try {
+      const controller = new AbortController();
+      const tid = setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${cleanUrl}/api/lan/stocks${query}`, {
+        headers: { 'Cache-Control': 'no-cache' },
+        signal: controller.signal
+      });
+      clearTimeout(tid);
+      if (!res.ok) return [];
+      const json = await res.json();
+      return Array.isArray(json.data) ? json.data : [];
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Ambil seluruh produk dari server pusat (untuk mode Klien & sinkron awal)
+   */
+  public async fetchCentralProducts(serverUrl?: string, storeId?: string): Promise<Product[]> {
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
+    const activeStore = storeId || (typeof window !== 'undefined' ? localStorage.getItem('ketoko_active_store_id') || '' : '');
+    const query = activeStore ? `?store_id=${encodeURIComponent(activeStore)}` : '';
+    const res = await fetch(`${cleanUrl}/api/lan/products${query}`, {
       headers: { 'Cache-Control': 'no-cache' }
     });
 
@@ -216,7 +332,7 @@ class LanService {
       return { success: false, error: 'LAN mode tidak aktif (Standalone/Cloud)' };
     }
 
-    const cleanUrl = config.serverUrl.replace(/\/+$/, '');
+    const cleanUrl = this.getEffectiveServerUrl(config !== this.config ? config.serverUrl : undefined);
 
     try {
       const controller = new AbortController();
@@ -265,13 +381,13 @@ class LanService {
    */
   public async pushOfflineTransactions(
     transactions: Transaction[],
-    serverUrl: string = this.config.serverUrl
+    serverUrl?: string
   ): Promise<{ success: boolean; count: number; error?: string }> {
     if (!transactions || transactions.length === 0) {
       return { success: true, count: 0 };
     }
 
-    const cleanUrl = serverUrl.replace(/\/+$/, '');
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
     try {
       const res = await fetch(`${cleanUrl}/api/lan/sync/push`, {
         method: 'POST',
@@ -306,11 +422,11 @@ class LanService {
       this.eventSource = null;
     }
 
-    if (this.config.mode !== 'CLIENT') {
+    if (!this.isLanActive()) {
       return () => {};
     }
 
-    const cleanUrl = this.config.serverUrl.replace(/\/+$/, '');
+    const cleanUrl = this.getEffectiveServerUrl();
     const sseUrl = `${cleanUrl}/api/lan/events`;
 
     try {
@@ -326,6 +442,20 @@ class LanService {
         this.isOnlineWithServer = false;
         window.dispatchEvent(new CustomEvent('ketoko_lan_status_changed', { detail: { connected: false } }));
       };
+
+      es.addEventListener('clients_changed', (e: MessageEvent) => {
+        try {
+          const data = JSON.parse(e.data);
+          if (data && typeof data.connected_clients === 'number') {
+            this.isOnlineWithServer = true;
+            window.dispatchEvent(
+              new CustomEvent('ketoko_lan_status_changed', {
+                detail: { connected: true, connectedClients: data.connected_clients }
+              })
+            );
+          }
+        } catch {}
+      });
 
       es.addEventListener('transaction_created', (e: MessageEvent) => {
         try {
@@ -378,6 +508,17 @@ class LanService {
           const prod = JSON.parse(e.data);
           if (prod && onProductUpdate) {
             onProductUpdate(prod);
+          }
+        } catch {}
+      });
+
+      es.addEventListener('product_deleted', (e: MessageEvent) => {
+        try {
+          const data = JSON.parse(e.data);
+          const id = data?.product_id || data?.id;
+          if (id) {
+            db.products.delete(id).catch(() => {});
+            window.dispatchEvent(new CustomEvent('ketoko_product_deleted', { detail: { id } }));
           }
         } catch {}
       });
@@ -442,9 +583,9 @@ class LanService {
    * Kirim / Update Customer ke Central LAN Server
    */
   public async submitCustomer(cust: Customer): Promise<{ success: boolean; data?: any }> {
-    if (this.config.mode !== 'CLIENT') return { success: false };
+    if (!this.isLanActive()) return { success: false };
     try {
-      const cleanUrl = this.config.serverUrl.replace(/\/+$/, '');
+      const cleanUrl = this.getEffectiveServerUrl();
       const res = await fetch(`${cleanUrl}/api/lan/customers`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -462,9 +603,9 @@ class LanService {
    * Hapus Customer di Central LAN Server
    */
   public async deleteCustomerFromLan(id: string): Promise<boolean> {
-    if (this.config.mode !== 'CLIENT') return false;
+    if (!this.isLanActive()) return false;
     try {
-      const cleanUrl = this.config.serverUrl.replace(/\/+$/, '');
+      const cleanUrl = this.getEffectiveServerUrl();
       const res = await fetch(`${cleanUrl}/api/lan/customers/delete`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -480,9 +621,9 @@ class LanService {
    * Ambil daftar Customer dari Central LAN Server dan simpan ke IndexedDB lokal (terisolasi per toko/cluster)
    */
   public async fetchCustomersFromLan(storeId?: string): Promise<Customer[]> {
-    if (this.config.mode !== 'CLIENT') return [];
+    if (!this.isLanActive()) return [];
     try {
-      const cleanUrl = this.config.serverUrl.replace(/\/+$/, '');
+      const cleanUrl = this.getEffectiveServerUrl();
       const activeStore = storeId || (typeof window !== 'undefined' ? localStorage.getItem('ketoko_active_store_id') || 'store-01' : 'store-01');
       const res = await fetch(`${cleanUrl}/api/lan/customers?store_id=${encodeURIComponent(activeStore)}`, {
         headers: { 'Cache-Control': 'no-cache' }
@@ -731,8 +872,8 @@ class LanService {
   /**
    * Mengambil riwayat transaksi dari Server LAN terpusat
    */
-  public async fetchCentralTransactions(limit = 100, serverUrl: string = this.config.serverUrl, storeId?: string): Promise<Transaction[]> {
-    const cleanUrl = serverUrl.replace(/\/+$/, '');
+  public async fetchCentralTransactions(limit = 100, serverUrl?: string, storeId?: string): Promise<Transaction[]> {
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
     try {
       const activeStore = storeId || (typeof window !== 'undefined' ? (localStorage.getItem('ketoko_active_store_id') || 'store-01') : undefined);
       const url = activeStore 
@@ -753,8 +894,8 @@ class LanService {
   /**
    * Mengambil data pembelian barang dari Server LAN terpusat
    */
-  public async fetchCentralPurchases(serverUrl: string = this.config.serverUrl): Promise<any[]> {
-    const cleanUrl = serverUrl.replace(/\/+$/, '');
+  public async fetchCentralPurchases(serverUrl?: string): Promise<any[]> {
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
     try {
       const res = await fetch(`${cleanUrl}/api/lan/purchases`, {
         headers: { 'Cache-Control': 'no-cache' }
@@ -770,8 +911,8 @@ class LanService {
   /**
    * Kirim faktur pembelian baru ke Server LAN terpusat
    */
-  public async submitPurchase(purchase: any, serverUrl: string = this.config.serverUrl): Promise<{ success: boolean; updatedStocks?: any[]; error?: string }> {
-    const cleanUrl = serverUrl.replace(/\/+$/, '');
+  public async submitPurchase(purchase: any, serverUrl?: string): Promise<{ success: boolean; updatedStocks?: any[]; error?: string }> {
+    const cleanUrl = this.getEffectiveServerUrl(serverUrl);
     try {
       const res = await fetch(`${cleanUrl}/api/lan/purchases`, {
         method: 'POST',
@@ -800,17 +941,11 @@ class LanService {
     if (!this.isLanActive() && !serverUrl) {
       return { success: false, error: 'LAN mode tidak aktif' };
     }
-    const urlsToTry: string[] = [];
-    if (serverUrl) {
-      urlsToTry.push(serverUrl);
-    }
-    if (this.isClientMode() && this.config.serverUrl) {
-      urlsToTry.push(this.config.serverUrl);
-    }
-    urlsToTry.push('http://127.0.0.1:4040', 'http://localhost:4040');
-    if (typeof window !== 'undefined' && window.location.origin) {
+    const urlsToTry: string[] = [this.getEffectiveServerUrl(serverUrl)];
+    if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.startsWith('file:')) {
       urlsToTry.push(window.location.origin);
     }
+    urlsToTry.push('http://127.0.0.1:5858', 'http://localhost:5858');
 
     const uniqueUrls = Array.from(new Set(urlsToTry.map(u => u.replace(/\/+$/, ''))));
 
@@ -851,17 +986,11 @@ class LanService {
     if (!this.isLanActive() && !serverUrl) {
       return { success: false, error: 'LAN mode tidak aktif' };
     }
-    const urlsToTry: string[] = [];
-    if (serverUrl) {
-      urlsToTry.push(serverUrl);
-    }
-    if (this.isClientMode() && this.config.serverUrl) {
-      urlsToTry.push(this.config.serverUrl);
-    }
-    urlsToTry.push('http://127.0.0.1:4040', 'http://localhost:4040');
-    if (typeof window !== 'undefined' && window.location.origin) {
+    const urlsToTry: string[] = [this.getEffectiveServerUrl(serverUrl)];
+    if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.startsWith('file:')) {
       urlsToTry.push(window.location.origin);
     }
+    urlsToTry.push('http://127.0.0.1:5858', 'http://localhost:5858');
 
     const uniqueUrls = Array.from(new Set(urlsToTry.map(u => u.replace(/\/+$/, ''))));
 
@@ -901,17 +1030,11 @@ class LanService {
     if (!this.isLanActive() && !serverUrl) {
       return { success: false, error: 'LAN mode tidak aktif' };
     }
-    const urlsToTry: string[] = [];
-    if (serverUrl) {
-      urlsToTry.push(serverUrl);
-    }
-    if (this.isClientMode() && this.config.serverUrl) {
-      urlsToTry.push(this.config.serverUrl);
-    }
-    urlsToTry.push('http://127.0.0.1:4040', 'http://localhost:4040');
-    if (typeof window !== 'undefined' && window.location.origin) {
+    const urlsToTry: string[] = [this.getEffectiveServerUrl(serverUrl)];
+    if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.startsWith('file:')) {
       urlsToTry.push(window.location.origin);
     }
+    urlsToTry.push('http://127.0.0.1:5858', 'http://localhost:5858');
 
     const uniqueUrls = Array.from(new Set(urlsToTry.map(u => u.replace(/\/+$/, ''))));
     const payload = JSON.stringify({
@@ -955,13 +1078,11 @@ class LanService {
     if (!this.isLanActive() && !serverUrl) {
       return { success: false, error: 'LAN mode tidak aktif' };
     }
-    const urlsToTry: string[] = [];
-    if (serverUrl) urlsToTry.push(serverUrl);
-    if (this.isClientMode() && this.config.serverUrl) urlsToTry.push(this.config.serverUrl);
-    urlsToTry.push('http://127.0.0.1:4040', 'http://localhost:4040');
-    if (typeof window !== 'undefined' && window.location.origin) {
+    const urlsToTry: string[] = [this.getEffectiveServerUrl(serverUrl)];
+    if (typeof window !== 'undefined' && window.location.origin && !window.location.origin.startsWith('file:')) {
       urlsToTry.push(window.location.origin);
     }
+    urlsToTry.push('http://127.0.0.1:5858', 'http://localhost:5858');
 
     const uniqueUrls = Array.from(new Set(urlsToTry.map(u => u.replace(/\/+$/, ''))));
 

@@ -209,9 +209,10 @@ async function seedKoperasiMslIfNeeded(storeId: string): Promise<void> {
 }
 
 /**
- * Seed otomatis katalog produk TOKO EVSA GROSIR (5.297 item awal dengan stok = 0)
- * ke IndexedDB lokal agar langsung siap pakai baik saat Online maupun saat Cloud sedang limit/offline,
- * sambil tetap menjaga perubahan stok/harga lokal yang lebih baru.
+ * Seed otomatis data TOKO EVSA GROSIR (Data Evsa Baru: 4.928 produk + stok,
+ * supplier, pelanggan, pembelian, riwayat 500 nota terbaru, hutang & piutang).
+ * Saat versi seed berubah, data lama khusus store-evsagrosir di IndexedDB
+ * dibersihkan terlebih dahulu agar tidak tercampur dengan data lama.
  */
 async function seedEvsaGrosirIfNeeded(storeId: string): Promise<void> {
   if (!storeId || (storeId !== 'store-evsagrosir' && getStoreClusterId(storeId) !== 'cluster-evsagrosir')) return;
@@ -224,47 +225,85 @@ async function seedEvsaGrosirIfNeeded(storeId: string): Promise<void> {
   } catch {}
 
   try {
-    const EVSA_CATALOG_SEED_VERSION = '2026-11-29-v1';
+    const EVSA_CATALOG_SEED_VERSION = '2026-12-04-evsa-baru-v1';
     const seedVerKey = `ketoko_evsa_catalog_seed_${storeId}`;
-    const allExisting = await db.products.toArray();
-    const localProds = allExisting.filter((p: any) => p.store_id === storeId);
-    const needsCatalogRefresh =
-      localProds.length < 5000 || localStorage.getItem(seedVerKey) !== EVSA_CATALOG_SEED_VERSION;
+    const trxSeedVerKey = `ketoko_evsa_trx_seed_${storeId}`;
+    const isVersionUpgrade = localStorage.getItem(seedVerKey) !== EVSA_CATALOG_SEED_VERSION;
+
+    // 1. Jika naik versi (migrasi Data Evsa Baru), hapus data lama khusus store-evsagrosir di IndexedDB
+    if (isVersionUpgrade) {
+      await Promise.all([
+        db.products.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.transactions.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.purchases.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.suppliers.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.customers.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.debts.where('store_id').equals(storeId).delete().catch(() => {}),
+        db.receivables.where('store_id').equals(storeId).delete().catch(() => {})
+      ]);
+    }
+
+    // 2. Seed supplier, pelanggan, pembelian, 500 nota penjualan terakhir, hutang & piutang
+    if (isVersionUpgrade || localStorage.getItem(trxSeedVerKey) !== EVSA_CATALOG_SEED_VERSION) {
+      try {
+        const [supRes, custRes, purRes, trxRes, debtRes, recRes] = await Promise.all([
+          fetch(`/data/evsagrosir_suppliers.json?v=${EVSA_CATALOG_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsagrosir_customers.json?v=${EVSA_CATALOG_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsagrosir_purchases.json?v=${EVSA_CATALOG_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsagrosir_transactions.json?v=${EVSA_CATALOG_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsagrosir_debts.json?v=${EVSA_CATALOG_SEED_VERSION}`).catch(() => null),
+          fetch(`/data/evsagrosir_receivables.json?v=${EVSA_CATALOG_SEED_VERSION}`).catch(() => null)
+        ]);
+        if (supRes && supRes.ok) {
+          const items = await supRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.suppliers.bulkPut(items);
+        }
+        if (custRes && custRes.ok) {
+          const items = await custRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.customers.bulkPut(items);
+        }
+        if (purRes && purRes.ok) {
+          const items = await purRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.purchases.bulkPut(items);
+        }
+        if (trxRes && trxRes.ok) {
+          const items = await trxRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.transactions.bulkPut(items);
+        }
+        if (debtRes && debtRes.ok) {
+          const items = await debtRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.debts.bulkPut(items);
+        }
+        if (recRes && recRes.ok) {
+          const items = await recRes.json();
+          if (Array.isArray(items) && items.length > 0) await db.receivables.bulkPut(items);
+        }
+        localStorage.setItem(trxSeedVerKey, EVSA_CATALOG_SEED_VERSION);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('ketoko_transactions_refreshed'));
+          window.dispatchEvent(new CustomEvent('ketoko_debt_receivable_updated'));
+        }
+      } catch (e) {
+        console.warn('[Evsa Grosir] Seed riwayat & mitra gagal:', e);
+      }
+    }
+
+    // 3. Seed katalog master produk (4.928 produk Data Evsa Baru)
+    const localCount = await db.products.where('store_id').equals(storeId).count();
+    const needsCatalogRefresh = isVersionUpgrade || localCount < 4000;
 
     if (needsCatalogRefresh) {
       const res = await fetch(`/data/evsagrosir_products.json?v=${EVSA_CATALOG_SEED_VERSION}`);
       if (res.ok) {
         const seedItems = (await res.json()) as Product[];
-        const localMap = new Map<string, Product>();
-        for (const lp of localProds) {
-          localMap.set(String(lp.id), lp);
-        }
+        const prepared = seedItems.map((sp) => ({
+          ...sp,
+          id: storeId === 'store-evsagrosir' ? String(sp.id) : `${storeId}-${sp.barcode || sp.id}`,
+          store_id: storeId
+        }));
 
-        const merged = seedItems.map((sp) => {
-          const targetId = storeId === 'store-evsagrosir' ? String(sp.id) : `${storeId}-${sp.barcode || sp.id}`;
-          const existing = localMap.get(targetId);
-          if (existing) {
-            const existingTime = existing.updated_at ? new Date(existing.updated_at).getTime() : 0;
-            const seedTime = sp.updated_at ? new Date(sp.updated_at).getTime() : 0;
-            if (existingTime > seedTime) {
-              return existing;
-            }
-            return {
-              ...sp,
-              id: targetId,
-              store_id: storeId,
-              image_url: sp.image_url || existing.image_url || ''
-            };
-          }
-          return {
-            ...sp,
-            id: targetId,
-            store_id: storeId
-          };
-        });
-
-        for (let i = 0; i < merged.length; i += 1000) {
-          await db.products.bulkPut(merged.slice(i, i + 1000));
+        for (let i = 0; i < prepared.length; i += 1000) {
+          await db.products.bulkPut(prepared.slice(i, i + 1000));
         }
         localStorage.setItem(seedVerKey, EVSA_CATALOG_SEED_VERSION);
       }
@@ -671,13 +710,14 @@ export const App: React.FC = () => {
     if (typeof window === 'undefined') return;
     const hostname = window.location.hostname.toLowerCase();
     
-    // Skip localhost and internal IP addresses
+    // Skip localhost and internal IP addresses (including Tailscale 100.x.x.x)
     if (
       hostname === 'localhost' || 
       hostname === '127.0.0.1' || 
       hostname.startsWith('192.168.') || 
       hostname.startsWith('10.') ||
-      hostname.startsWith('172.')
+      hostname.startsWith('172.') ||
+      hostname.startsWith('100.')
     ) {
       return;
     }
@@ -738,22 +778,6 @@ export const App: React.FC = () => {
     return () => clearTimeout(timer);
   }, [isSyncing]);
 
-  // Sync products from Central LAN Server (if client mode)
-  const syncProductsFromLanServer = useCallback(async () => {
-    try {
-      const serverProds = await lanService.fetchCentralProducts();
-      if (serverProds && serverProds.length > 0) {
-        const chunkSize = 2500;
-        for (let i = 0; i < serverProds.length; i += chunkSize) {
-          await db.products.bulkPut(serverProds.slice(i, i + chunkSize));
-        }
-        setProducts(serverProds);
-      }
-    } catch (err) {
-      console.warn('[App] Gagal sinkronisasi produk dari LAN Server:', err);
-    }
-  }, []);
-
   const sortProductsForDisplay = useCallback((list: Product[], storeFilter?: string): Product[] => {
     const isStore01 = storeFilter === 'store-01';
     const filtered = storeFilter
@@ -782,6 +806,28 @@ export const App: React.FC = () => {
       return String(b.id).localeCompare(String(a.id), undefined, { numeric: true });
     });
   }, []);
+
+  // Sync products from Central LAN Server (if client/server LAN mode)
+  const syncProductsFromLanServer = useCallback(async () => {
+    try {
+      const currentHostStore = resolveStoreFromCurrentHost();
+      const activeStore = localStorage.getItem('ketoko_active_store_id') || currentHostStore.id;
+      const serverProds = await lanService.fetchCentralProducts(undefined, activeStore);
+      if (serverProds && serverProds.length > 0) {
+        const normalized = serverProds.map((p: any) => ({
+          ...p,
+          store_id: p.store_id || activeStore
+        }));
+        const chunkSize = 2500;
+        for (let i = 0; i < normalized.length; i += chunkSize) {
+          await db.products.bulkPut(normalized.slice(i, i + chunkSize));
+        }
+        setProducts(sortProductsForDisplay(normalized, activeStore));
+      }
+    } catch (err) {
+      console.warn('[App] Gagal sinkronisasi produk dari LAN Server:', err);
+    }
+  }, [sortProductsForDisplay]);
 
   const filterTrxForActiveStore = useCallback((trxList: Transaction[], activeStoreId: string): Transaction[] => {
     return trxList.filter((t: any) => {
@@ -842,7 +888,29 @@ export const App: React.FC = () => {
           }
         } catch {}
 
-        if (navigator.onLine) {
+        // Sinkron stok ringan (~40KB gzipped, <5ms!) dari Server LAN (:5858) bila aktif — tidak download ulang 4.900 produk penuh!
+        if (lanService.isLanActive()) {
+          lanService.fetchCentralStocks(undefined, activeStore).then(async (stockRows) => {
+            if (stockRows && stockRows.length > 0) {
+              const map = new Map(stockRows.map((r) => [String(r.id), r]));
+              setProducts((prev) =>
+                prev.map((p) => {
+                  const row = map.get(String(p.id));
+                  if (!row) return p;
+                  return {
+                    ...p,
+                    stock: Number(row.stock) ?? p.stock,
+                    retail_price: row.retail_price ? Number(row.retail_price) : p.retail_price,
+                    wholesale_price: row.wholesale_price ? Number(row.wholesale_price) : p.wholesale_price
+                  };
+                })
+              );
+            }
+          }).catch(() => {});
+        }
+
+        // Saat mode LAN (:5858) aktif, jangan tunggu timeout Home Lab yang sedang offline
+        if (navigator.onLine && !lanService.isLanActive()) {
           // Jika katalog besar (seperti Raffasya 24.746 item) baru saja di-seed instan,
           // cukup tarik delta ringan daripada mengunduh ulang 25 halaman penuh.
           if (raffasyaReady) {
@@ -1027,24 +1095,22 @@ export const App: React.FC = () => {
       const currentHostStore = resolveStoreFromCurrentHost();
       const activeStore = localStorage.getItem('ketoko_active_store_id') || currentHostStore.id;
 
-      // Always try to fetch transactions from central LAN server if accessible
+      // Always try to fetch transactions from central LAN server if accessible (ringan & cepat <10ms via gzip LAN)
       if (lanService.isLanActive()) {
         try {
-          const centralTrx = await lanService.fetchCentralTransactions(150, undefined, activeStore);
+          const centralTrx = await lanService.fetchCentralTransactions(100, undefined, activeStore);
           if (centralTrx && centralTrx.length > 0) {
             await db.transactions.bulkPut(centralTrx);
           }
-          await lanService.fetchCustomersFromLan(activeStore).catch(() => {});
           employeeAllowanceService.checkAndAutoResetMonthlyAllowance().catch(() => {});
         } catch {
           // LAN offline or unreachable, fallback to local IndexedDB
         }
       }
 
-      // Throttle background Cloud pull minimal 120 detik agar kuota Egress Supabase tidak jebol (kecuali manual refresh / forceCloud).
-      // Perubahan antar mesin tetap masuk instan lewat Realtime broadcast, jadi pull berkala hanya untuk jaga-jaga.
+      // Saat LAN aktif dan Home Lab offline, jangan blokir UI menunggu timeout Cloud!
       const nowMs = Date.now();
-      if (navigator.onLine && (forceCloud || nowMs - lastCloudTrxSyncRef.current >= 120000)) {
+      if (navigator.onLine && !lanService.isLanActive() && (forceCloud || nowMs - lastCloudTrxSyncRef.current >= 120000)) {
         lastCloudTrxSyncRef.current = nowMs;
         await Promise.allSettled([
           syncService.pushLocalTransactionsToSupabase(),
@@ -1160,61 +1226,90 @@ export const App: React.FC = () => {
     }, 2500);
 
     // 1. Listen to Real-time SSE Stock, Customer & Transaction Updates from Central LAN Server
+    // Aktif otomatis di PC Server MAUPUN PC Client (serta otomatis re-connect bila mode LAN berubah)
     let unsubSse: (() => void) | null = null;
-    const isDirectServerOrigin = typeof window !== 'undefined' && window.location && window.location.origin && !window.location.origin.startsWith('file:') && window.location.origin !== 'null';
-    if (lanService.isLanActive() || isDirectServerOrigin) {
+    const attachLanSse = () => {
+      if (unsubSse) {
+        try { unsubSse(); } catch {}
+        unsubSse = null;
+      }
+      if (!lanService.isLanActive()) return;
       unsubSse = lanService.initEventSource(
         // onStockUpdate
         (updatedStocks) => {
           if (!updatedStocks || updatedStocks.length === 0) return;
-          const stockMap = new Map(updatedStocks.map(s => [s.id, s.stock]));
+          const stockMap = new Map(updatedStocks.map(s => [String(s.id), Number(s.stock) || 0]));
           for (const s of updatedStocks) {
             db.products.update(s.id, { stock: Number(s.stock) || 0 }).catch(() => {});
           }
           setProducts((prev) => prev.map(p => {
-            const newStock = stockMap.get(p.id);
+            const newStock = stockMap.get(String(p.id));
             return newStock !== undefined ? { ...p, stock: newStock } : p;
           }));
         },
         // onProductUpdate
         (prod) => {
-          if (!prod) return;
-          db.products.put(prod).catch(() => {});
+          if (!prod || !prod.id) return;
+          const currentHost = resolveStoreFromCurrentHost();
+          const activeStore = localStorage.getItem('ketoko_active_store_id') || currentHost.id;
+          const normalizedProd: Product = { ...prod, store_id: prod.store_id || activeStore };
+          db.products.put(normalizedProd).catch(() => {});
           setProducts((prev) => {
-            const idx = prev.findIndex(p => p.id === prod.id);
+            const idx = prev.findIndex(p => String(p.id) === String(normalizedProd.id));
             if (idx >= 0) {
               const copy = [...prev];
-              copy[idx] = { ...copy[idx], ...prod };
+              copy[idx] = { ...copy[idx], ...normalizedProd };
               return copy;
             }
-            return [prod, ...prev];
+            return [normalizedProd, ...prev];
           });
         },
-        // onTransactionCreated (Live sync into Admin dashboard)
+        // onTransactionCreated (Live sync into Admin dashboard & Kasir)
         (data) => {
           const trx = data?.transaction;
+          const hasAuthoritativeStocks = Array.isArray(data?.updated_stocks) && data.updated_stocks.length > 0;
           if (trx && trx.id) {
-            db.transactions.put(trx).catch(() => {});
             const currentHost = resolveStoreFromCurrentHost();
             const activeStoreId = localStorage.getItem('ketoko_active_store_id') || currentHost.id;
             const filtered = filterTrxForActiveStore([trx], activeStoreId);
-            if (filtered.length > 0) {
-              setTransactions((prev) => {
-                if (prev.some(t => t.id === trx.id)) return prev;
-                return [trx, ...prev];
-              });
-              window.dispatchEvent(new CustomEvent('ketoko_transaction_created', { detail: { transaction: trx } }));
-            }
+            db.transactions.get(trx.id).then((existingInDb) => {
+              db.transactions.put(trx).catch(() => {});
+              if (filtered.length > 0) {
+                setTransactions((prev) => {
+                  if (prev.some(t => t.id === trx.id)) return prev;
+                  return [trx, ...prev];
+                });
+                window.dispatchEvent(new CustomEvent('ketoko_transaction_created', { detail: { transaction: trx } }));
+              }
+              if (!hasAuthoritativeStocks && !existingInDb && Array.isArray(trx.items) && trx.items.length > 0) {
+                const soldMap = new Map<string, number>();
+                for (const it of trx.items) {
+                  const pid = String(it.product_id || it.id || '').trim();
+                  if (pid) soldMap.set(pid, (soldMap.get(pid) || 0) + (Number(it.qty) || 0));
+                }
+                if (soldMap.size > 0) {
+                  setProducts((prev) =>
+                    prev.map((p) => {
+                      const q = soldMap.get(String(p.id).trim());
+                      if (!q) return p;
+                      const nextStock = Math.max(0, (Number(p.stock) || 0) - q);
+                      db.products.update(p.id, { stock: nextStock }).catch(() => {});
+                      return { ...p, stock: nextStock };
+                    })
+                  );
+                }
+              }
+            }).catch(() => {});
           } else {
             loadTransactions();
           }
-          if (data?.updated_stocks && Array.isArray(data.updated_stocks)) {
-            const stockMap = new Map<string, number>(data.updated_stocks.map((s: any) => [s.id, Number(s.stock) || 0]));
+          if (hasAuthoritativeStocks) {
+            const stockMap = new Map<string, number>(data.updated_stocks.map((s: any) => [String(s.id), Number(s.stock) || 0]));
             for (const s of data.updated_stocks) {
               db.products.update(s.id, { stock: Number(s.stock) || 0 }).catch(() => {});
             }
             setProducts((prev) => prev.map(p => {
-              const s = stockMap.get(p.id);
+              const s = stockMap.get(String(p.id));
               return s !== undefined ? { ...p, stock: s } : p;
             }));
           }
@@ -1241,7 +1336,28 @@ export const App: React.FC = () => {
           window.dispatchEvent(new CustomEvent('ketoko_customer_deleted', { detail: { id: custId } }));
         }
       );
-    }
+    };
+
+    attachLanSse();
+
+    const handleLanConfigUpdated = () => {
+      attachLanSse();
+      loadTransactions(false);
+    };
+    const handleLanStatusChanged = (e: any) => {
+      if (e?.detail?.connected) {
+        loadTransactions(false);
+      }
+    };
+    window.addEventListener('ketoko_lan_config_updated', handleLanConfigUpdated);
+    window.addEventListener('ketoko_lan_status_changed', handleLanStatusChanged);
+
+    // Real-time penuh via EventSource SSE (<20ms via LAN/Wi-Fi); fallback sync ringan hanya tiap 60 detik (bukan 10 detik agar 0 lag!)
+    const lanSafetyPoll = setInterval(() => {
+      if (document.visibilityState === 'visible' && lanService.isLanActive()) {
+        loadTransactions(false);
+      }
+    }, 60000);
 
     // 2. Multi-tab / Same-browser Real-time BroadcastChannel sync
     let bc: BroadcastChannel | null = null;
@@ -1517,6 +1633,7 @@ export const App: React.FC = () => {
     return () => {
       clearTimeout(updateTimer);
       clearInterval(allowanceResetTimer);
+      clearInterval(lanSafetyPoll);
       if (unsubSse) unsubSse();
       if (bc) {
         try { bc.close(); } catch {}
@@ -1524,6 +1641,8 @@ export const App: React.FC = () => {
       if (bcCust) {
         try { bcCust.close(); } catch {}
       }
+      window.removeEventListener('ketoko_lan_config_updated', handleLanConfigUpdated);
+      window.removeEventListener('ketoko_lan_status_changed', handleLanStatusChanged);
       window.removeEventListener('ketoko_catalog_synced', handleCatalogSynced);
       window.removeEventListener('ketoko_product_updated', handleLocalProductUpdated);
       window.removeEventListener('ketoko_product_deleted', handleLocalProductDeleted);

@@ -122,7 +122,11 @@ export const LanSettingsModal: React.FC<LanSettingsModalProps> = ({
     setIsTesting(true);
     setPingResult(null);
     try {
-      const res = await lanService.testConnection(serverUrlInput);
+      const normalized = lanService.normalizeServerUrl(serverUrlInput);
+      if (normalized && normalized !== serverUrlInput) {
+        setServerUrlInput(normalized);
+      }
+      const res = await lanService.testConnection(normalized || serverUrlInput);
       setPingResult({
         success: res.success,
         latencyMs: res.latencyMs,
@@ -371,14 +375,31 @@ export const LanSettingsModal: React.FC<LanSettingsModalProps> = ({
           {/* ================= TAB 1: SERVER MODE ================= */}
           {activeTab === 'SERVER' && (
             <div className="space-y-4">
-              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start space-x-3">
-                <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
-                <div>
-                  <h4 className="font-bold text-emerald-900 text-sm">Server LAN Aktif di Komputer Ini</h4>
-                  <p className="text-emerald-700 mt-0.5 leading-relaxed">
-                    Komputer ini menyimpan <strong>Database Terpusat SQLite (ACID)</strong>. Semua kasir lain yang terhubung ke kabel LAN atau Wi-Fi toko akan membaca produk dan mengirim transaksi ke sini.
-                  </p>
+              <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-start justify-between gap-3">
+                <div className="flex items-start space-x-3">
+                  <ShieldCheck className="w-5 h-5 text-emerald-600 shrink-0 mt-0.5" />
+                  <div>
+                    <h4 className="font-bold text-emerald-900 text-sm flex items-center gap-2">
+                      <span>Server LAN Aktif di Komputer Ini</span>
+                      {electronStatus && (
+                        <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-600 text-white">
+                          {electronStatus.connectedClients || 0} Terminal Terhubung
+                        </span>
+                      )}
+                    </h4>
+                    <p className="text-emerald-700 mt-0.5 leading-relaxed">
+                      Komputer ini menyimpan <strong>Database Terpusat SQLite (ACID)</strong>. Semua kasir lain yang terhubung ke kabel LAN, Wi-Fi, atau Tailscale akan membaca produk dan mengirim transaksi real-time ke sini.
+                    </p>
+                  </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => lanService.getLocalElectronServerStatus().then(st => { if (st) setElectronStatus(st); })}
+                  className="px-2.5 py-1.5 rounded-xl bg-white border border-emerald-300 text-emerald-800 hover:bg-emerald-100 text-[11px] font-bold flex items-center gap-1 shrink-0"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Segarkan</span>
+                </button>
               </div>
 
               {/* 1. Alamat IP LAN Lokal */}
