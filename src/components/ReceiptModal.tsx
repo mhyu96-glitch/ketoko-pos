@@ -29,6 +29,7 @@ interface ReceiptModalProps {
   cashierName?: string;
   onOpenPrinterSettings?: () => void;
   onOpenInvoice?: (trx: Transaction) => void;
+  autoPrintOverride?: boolean;
 }
 
 export const ReceiptModal: React.FC<ReceiptModalProps> = ({
@@ -37,7 +38,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
   transaction,
   cashierName = 'Kasir Toko',
   onOpenPrinterSettings,
-  onOpenInvoice
+  onOpenInvoice,
+  autoPrintOverride
 }) => {
   const [config, setConfig] = useState<PrinterConfig>(() => loadActiveStorePrinterConfig());
   const [printStatus, setPrintStatus] = useState<{ success: boolean; message: string } | null>(null);
@@ -54,7 +56,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
       enrichTransactionMemberData(transaction)
         .then((readyTrx) => {
           setEnrichedTrx(readyTrx);
-          if (freshConfig.autoPrintReceipt && lastAutoPrintedIdRef.current !== readyTrx.id) {
+          const shouldPrintNow = autoPrintOverride !== undefined ? autoPrintOverride : Boolean(freshConfig.autoPrintReceipt);
+          if (shouldPrintNow && lastAutoPrintedIdRef.current !== readyTrx.id) {
             lastAutoPrintedIdRef.current = readyTrx.id;
             if (freshConfig.driverType === 'BROWSER') {
               printThermalReceiptSpooler(readyTrx, freshConfig)
@@ -294,7 +297,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   <div className="min-w-0 flex-1 pr-2">
                     <div className="font-bold text-[#3d2617] truncate">{item.product_name}</div>
                     <div className="text-[10px] text-[#8a6b53] font-mono">
-                      {item.qty} x {formatRupiah(item.price_applied)}
+                      {item.qty} {item.unit || 'Pcs'} x {formatRupiah(item.price_applied)}
                     </div>
                   </div>
                   <div className="font-mono font-bold text-[#3d2617] shrink-0">

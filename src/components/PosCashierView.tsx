@@ -37,6 +37,7 @@ import {
   filterCustomersForStore,
   getCurrentActiveStoreId,
   getCustomerAfdelingDisplay,
+  getStoreDisplayName,
   isCustomerBelongsToStoreOrCluster,
   isCustomerCardBlocked,
 } from '../utils/customerAccess';
@@ -73,6 +74,7 @@ interface PosCashierViewProps {
   totalItemCount: number;
   onAddToCart: (product: Product, qty?: number) => void;
   onUpdateQty: (productId: string, newQty: number) => void;
+  onChangeUnit?: (productId: string, newUnit: string) => void;
   onRemoveItem: (productId: string) => void;
   onClearCart: () => void;
   onBarcodeScan: (code: string) => Promise<{
@@ -85,7 +87,12 @@ interface PosCashierViewProps {
     blockedMessage?: string;
   }>;
   onOpenRecentTrx: () => void;
-  onDirectPayment: (method: 'CASH' | 'QRIS' | 'DEBIT' | 'TRANSFER' | 'SALDO', cashGiven?: number, customDate?: string) => void;
+  onDirectPayment: (
+    method: 'CASH' | 'QRIS' | 'DEBIT' | 'TRANSFER' | 'SALDO',
+    cashGiven?: number,
+    customDate?: string,
+    shouldPrint?: boolean
+  ) => void;
   isCatalogSeeding?: boolean;
   isTouchscreenMode?: boolean;
   isPaymentProcessing?: boolean;
@@ -117,12 +124,15 @@ interface CartRowProps {
   item: CartItem;
   index: number;
   onUpdateQty: (productId: string, newQty: number) => void;
+  onChangeUnit?: (productId: string, newUnit: string) => void;
   onRemoveItem: (productId: string) => void;
 }
 
-const CartRow = React.memo<CartRowProps>(({ item, index, onUpdateQty, onRemoveItem }) => {
+const CartRow = React.memo<CartRowProps>(({ item, index, onUpdateQty, onChangeUnit, onRemoveItem }) => {
   const isWholesale = item.is_wholesale;
   const isEven = index % 2 === 0;
+  const hasConversions = Array.isArray(item.unit_conversions) && item.unit_conversions.length > 0;
+  const baseUnit = item.base_unit || item.unit || 'Pcs';
 
   return (
     <tr className={`transition-colors group ${isEven ? 'bg-white' : 'bg-[#fcfaf7]'} hover:bg-[#f6eee4]`}>
@@ -143,9 +153,34 @@ const CartRow = React.memo<CartRowProps>(({ item, index, onUpdateQty, onRemoveIt
         <div className="font-bold text-xs text-[#2a1a12] leading-snug">
           {item.product_name}
         </div>
-        <div className="inline-flex items-center text-[10px] text-[#7c4e2f] bg-[#f5ece3] px-1.5 py-0.2 rounded font-medium mt-0.5 border border-[#dfcebe]">
-          {item.unit || 'PCS'}
-        </div>
+        {hasConversions && onChangeUnit ? (
+          <div className="flex items-center gap-1.5 mt-1">
+            <select
+              value={item.unit || baseUnit}
+              onChange={(e) => onChangeUnit(item.product_id, e.target.value)}
+              className="text-[11px] font-extrabold text-[#5c3c26] bg-[#faebd7] hover:bg-[#f2d8b7] px-2 py-0.5 rounded-lg border border-[#d6b28e] cursor-pointer focus:outline-none focus:ring-1 focus:ring-[#7c4e2f]"
+              title="Ubah satuan jual barang ini"
+            >
+              <option value={baseUnit}>
+                {baseUnit} (Ecer)
+              </option>
+              {(item.unit_conversions || []).map((c) => (
+                <option key={c.unit} value={c.unit}>
+                  {c.unit} (Isi {c.factor} {baseUnit} • {formatRupiah(c.retail_price)})
+                </option>
+              ))}
+            </select>
+            {(item.unit_factor || 1) > 1 && (
+              <span className="text-[10px] font-mono font-bold text-[#166534] bg-[#edf5ee] px-1.5 py-0.2 rounded border border-[#cce2cf]">
+                1 {item.unit} = {item.unit_factor} {baseUnit}
+              </span>
+            )}
+          </div>
+        ) : (
+          <div className="inline-flex items-center text-[10px] text-[#7c4e2f] bg-[#f5ece3] px-1.5 py-0.2 rounded font-medium mt-0.5 border border-[#dfcebe]">
+            {item.unit || 'PCS'}
+          </div>
+        )}
       </td>
       <td className="py-2.5 px-3 text-right">
         <div className="font-mono font-bold text-xs text-[#332219]">
@@ -234,6 +269,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
   totalItemCount,
   onAddToCart,
   onUpdateQty,
+  onChangeUnit,
   onRemoveItem,
   onClearCart,
   onBarcodeScan,
@@ -331,12 +367,17 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
     [activeCustomer]
   );
 
-  // Saat member dipilih, otomatis arahkan default ke Potong Saldo; saat member dihapus / Transaksi Baru, reset penuh ke Tunai & input kosong
+  // Saat member dipilih: hanya pindah ke Potong Saldo jika KARYAWAN atau punya saldo > 0.
+  // Pelanggan manual/umum tetap di metode CASH agar tidak gagal bayar saldo Rp 0!
   const prevMemberRef = useRef<string>('');
   useEffect(() => {
     const activeKey = (memberId || customerName || '').trim();
     if (activeKey && activeKey !== prevMemberRef.current) {
-      setSelectedPaymentMethod('SALDO');
+      const hasWalletBalance =
+        activeCustomer?.type === 'KARYAWAN' || (Number(activeCustomer?.deposit_balance) || 0) > 0;
+      if (hasWalletBalance) {
+        setSelectedPaymentMethod('SALDO');
+      }
     } else if (!activeKey && prevMemberRef.current) {
       setSelectedPaymentMethod('CASH');
       setMemberSearchQuery('');
@@ -344,7 +385,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
       setIsMemberDropdownOpen(false);
     }
     prevMemberRef.current = activeKey;
-  }, [memberId, customerName]);
+  }, [memberId, customerName, activeCustomer]);
 
   useEffect(() => {
     const handleNewTransactionReset = () => {
@@ -600,13 +641,68 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
   };
 
   const lastPaymentTriggerRef = useRef<number>(0);
+  const [isPrintConfirmOpen, setIsPrintConfirmOpen] = useState(false);
+  const [printConfirmChoice, setPrintConfirmChoice] = useState<'PRINT' | 'NO_PRINT'>('PRINT');
+  const [cashWarningMsg, setCashWarningMsg] = useState<string | null>(null);
+  const [quickCustNotice, setQuickCustNotice] = useState<string | null>(null);
 
-  // Process payment directly without opening duplicate modal
-  const handleTriggerPayment = () => {
-    const now = Date.now();
-    if (now - lastPaymentTriggerRef.current < 1200) return; // Proteksi ketat anti-double click / double submit
+  // Tambah & pakai pelanggan manual langsung dari kolom kasir (otomatis tersimpan ke database Pelanggan + LAN + Home Lab)
+  const handleQuickAddManualCustomer = async (rawName: string) => {
+    const cleanName = rawName.trim();
+    if (cleanName.length < 2) return;
+
+    // Cek dulu apakah sudah ada pelanggan dengan nama/kode sama persis
+    const existing = customersList.find(
+      (c) =>
+        (c.name || '').trim().toLowerCase() === cleanName.toLowerCase() ||
+        (c.code || '').trim().toLowerCase() === cleanName.toLowerCase()
+    );
+    if (existing) {
+      setMemberId(existing.id, existing.name);
+      setIsSearching(false);
+      setMemberSearchQuery('');
+      setIsMemberDropdownOpen(false);
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    const newCust: Customer = {
+      id: `PLG-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      store_id: currentBranchId,
+      store_name: getStoreDisplayName(currentBranchId),
+      access_scope: 'HOME_ONLY',
+      code: `PLG-${String(Date.now()).slice(-5)}`,
+      name: cleanName,
+      phone: '-',
+      address: '-',
+      type: 'RETAIL',
+      credit_limit: 0,
+      current_debt: 0,
+      deposit_balance: 0,
+      created_at: nowIso,
+      updated_at: nowIso
+    };
+
+    try {
+      await db.customers.put(newCust);
+      setCustomersList((prev) => [newCust, ...prev]);
+      setMemberId(newCust.id, newCust.name);
+      setIsSearching(false);
+      setMemberSearchQuery('');
+      setIsMemberDropdownOpen(false);
+      setQuickCustNotice(`✓ Pelanggan "${newCust.name}" ditambahkan`);
+      setTimeout(() => setQuickCustNotice(null), 3000);
+      syncService.syncCustomerChange(newCust).catch(() => {});
+    } catch (err) {
+      console.warn('[POS] Gagal menyimpan pelanggan manual:', err);
+    }
+  };
+
+  // Langkah 1 pembayaran: validasi lalu buka popup konfirmasi Cetak Nota atau Tidak
+  const openPrintConfirmationModal = () => {
     if (cartItems.length === 0 || isPaymentProcessing) return;
-    lastPaymentTriggerRef.current = now;
+    setCashWarningMsg(null);
+
     if (selectedPaymentMethod === 'SALDO') {
       if (!customerName && !memberId) {
         alert('Silakan pilih Anggota / Konsumen terlebih dahulu untuk pembayaran menggunakan Saldo Member.');
@@ -624,20 +720,92 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
         return;
       }
     }
-    const finalCash = selectedPaymentMethod === 'CASH' 
-      ? (cashGivenNumber > 0 ? cashGivenNumber : grandTotal) 
+
+    if (selectedPaymentMethod === 'CASH' && cashGivenInput.trim() !== '' && cashGivenNumber < grandTotal) {
+      setCashWarningMsg(`Uang kurang ${formatRupiah(grandTotal - cashGivenNumber)}!`);
+      const cashEl = document.getElementById('cash-received-input') as HTMLInputElement | null;
+      cashEl?.focus();
+      cashEl?.select();
+      return;
+    }
+
+    setPrintConfirmChoice('PRINT');
+    setIsPrintConfirmOpen(true);
+  };
+
+  // Langkah 2 pembayaran: eksekusi transaksi dengan pilihan cetak atau tanpa cetak
+  const executeFinalPayment = (shouldPrint: boolean) => {
+    const now = Date.now();
+    if (now - lastPaymentTriggerRef.current < 1000) return;
+    if (cartItems.length === 0 || isPaymentProcessing) return;
+    lastPaymentTriggerRef.current = now;
+    setIsPrintConfirmOpen(false);
+    setCashWarningMsg(null);
+
+    const finalCash = selectedPaymentMethod === 'CASH'
+      ? (cashGivenNumber > 0 ? cashGivenNumber : grandTotal)
       : grandTotal;
+
     onDirectPayment(
       selectedPaymentMethod,
       finalCash,
-      customDate ? new Date(customDate).toISOString() : undefined
+      customDate ? new Date(customDate).toISOString() : undefined,
+      shouldPrint
     );
     setCashGivenInput('');
   };
 
-  // Keyboard Shortcuts Handler (F1: Search, F4: Bayar, F7: Member, F8: Hold, F9: Buka Laci, F12: Rekap Shift, Esc: Clear)
+  // F9 / Tombol Proses Bayar: jika Tunai & belum fokus di input Uang Diterima -> masuk ke kolom pembayaran dulu!
+  const handleTriggerPayment = () => {
+    if (cartItems.length === 0 || isPaymentProcessing) return;
+    const cashEl = document.getElementById('cash-received-input') as HTMLInputElement | null;
+    if (selectedPaymentMethod === 'CASH' && cashEl && document.activeElement !== cashEl) {
+      cashEl.focus();
+      cashEl.select();
+      return;
+    }
+    openPrintConfirmationModal();
+  };
+
+  // Keyboard navigation khusus saat Popup Konfirmasi Cetak Nota terbuka (100% tanpa mouse!)
+  useEffect(() => {
+    if (!isPrintConfirmOpen) return;
+    const handleConfirmKeys = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Tab') {
+        e.preventDefault();
+        e.stopPropagation();
+        setPrintConfirmChoice((prev) => (prev === 'PRINT' ? 'NO_PRINT' : 'PRINT'));
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        executeFinalPayment(printConfirmChoice === 'PRINT');
+      } else if (e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        e.stopPropagation();
+        executeFinalPayment(true);
+      } else if (e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        e.stopPropagation();
+        executeFinalPayment(false);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsPrintConfirmOpen(false);
+        setTimeout(() => {
+          const cashEl = document.getElementById('cash-received-input') as HTMLInputElement | null;
+          cashEl?.focus();
+          cashEl?.select();
+        }, 30);
+      }
+    };
+    window.addEventListener('keydown', handleConfirmKeys, true);
+    return () => window.removeEventListener('keydown', handleConfirmKeys, true);
+  }, [isPrintConfirmOpen, printConfirmChoice, cartItems, grandTotal, cashGivenNumber, selectedPaymentMethod]);
+
+  // Keyboard Shortcuts Handler (F1: Search, F4/F9: Masuk Pembayaran, F7: Member, F8: Hold, F10: Buka Laci, F12: Rekap Shift, Esc: Clear)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (isPrintConfirmOpen) return;
       if (e.key === 'F1' || (e.ctrlKey && e.key.toLowerCase() === 'k')) {
         e.preventDefault();
         const searchInput = document.getElementById('barcode-search-input') as HTMLInputElement;
@@ -669,7 +837,16 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
       } else if (e.key === 'Escape') {
         if (e.defaultPrevented) return;
         const activeEl = document.activeElement as HTMLElement | null;
-        if (activeEl && (activeEl.id === 'barcode-search-input' || activeEl.id === 'member-code-input')) {
+        if (
+          activeEl &&
+          (activeEl.id === 'barcode-search-input' ||
+            activeEl.id === 'member-code-input' ||
+            activeEl.id === 'cash-received-input')
+        ) {
+          if (activeEl.id === 'cash-received-input') {
+            const searchInput = document.getElementById('barcode-search-input') as HTMLInputElement | null;
+            searchInput?.focus();
+          }
           return;
         }
         if (cartItems.length > 0 && window.confirm('Kosongkan semua barang dari nota belanja saat ini?')) {
@@ -680,7 +857,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [cartItems, grandTotal, cashGivenNumber, selectedPaymentMethod, onClearCart]);
+  }, [cartItems, grandTotal, cashGivenNumber, selectedPaymentMethod, onClearCart, isPrintConfirmOpen, isPaymentProcessing]);
 
   // Hold current cart
   const handleHoldCurrentCart = () => {
@@ -952,10 +1129,11 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                   <tbody className="divide-y divide-[#ebdccf]/60">
                     {cartItems.map((item, index) => (
                       <CartRow
-                        key={item.product_id}
+                        key={`${item.product_id}-${item.unit}`}
                         item={item}
                         index={index}
                         onUpdateQty={onUpdateQty}
+                        onChangeUnit={onChangeUnit}
                         onRemoveItem={onRemoveItem}
                       />
                     ))}
@@ -1076,11 +1254,20 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                         if (found) {
                           console.warn('[MEMBER-SET] enter-exact:', found.id, found.name);
                           setMemberId(found.id, found.name);
+                          setIsSearching(false);
+                          setMemberSearchQuery('');
+                          setIsMemberDropdownOpen(false);
+                          (e.target as HTMLInputElement).blur();
+                        } else if (cleanQ.length >= 2 && !/^\d{8,}$/.test(cleanQ)) {
+                          // Nama pelanggan manual baru -> otomatis tambahkan ke daftar pelanggan & pakai langsung di nota!
+                          handleQuickAddManualCustomer(cleanQ);
+                          (e.target as HTMLInputElement).blur();
+                        } else {
+                          setIsSearching(false);
+                          setMemberSearchQuery('');
+                          setIsMemberDropdownOpen(false);
+                          (e.target as HTMLInputElement).blur();
                         }
-                        setIsSearching(false);
-                        setMemberSearchQuery('');
-                        setIsMemberDropdownOpen(false);
-                        (e.target as HTMLInputElement).blur();
                       }
                     } else if (e.key === 'Escape') {
                       setIsMemberDropdownOpen(false);
@@ -1089,7 +1276,7 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                       (e.target as HTMLInputElement).blur();
                     }
                   }}
-                  placeholder="ID / NIK / Nama Member (F7)..."
+                  placeholder="Ketik Nama Pelanggan / ID Member (F7)..."
                   className={`w-full pl-8 py-1.5 rounded-xl border text-xs transition-all shadow-2xs ${
                     activeMemberDisplayName
                       ? 'pr-14 bg-emerald-50 text-emerald-950 font-bold border-emerald-400 focus:bg-white focus:border-emerald-600'
@@ -1132,9 +1319,40 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                   </button>
                 )}
 
-                {/* Instant Autocomplete Suggestions Dropdown */}
-                {isMemberDropdownOpen && filteredCustomers.length > 0 && (
-                  <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-[#dfcebe] rounded-xl shadow-xl z-50 max-h-56 overflow-y-auto divide-y divide-[#f5ece3]">
+                {/* Instant Autocomplete Suggestions Dropdown + Tombol Tambah Pelanggan Manual Otomatis */}
+                {isMemberDropdownOpen && (filteredCustomers.length > 0 || (isSearching && memberSearchQuery.trim().length >= 2)) && (
+                  <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-[#dfcebe] rounded-xl shadow-xl z-50 max-h-64 overflow-y-auto divide-y divide-[#f5ece3]">
+                    {isSearching &&
+                      memberSearchQuery.trim().length >= 2 &&
+                      !/^\d{8,}$/.test(memberSearchQuery.trim()) &&
+                      !customersList.some(
+                        (c) => (c.name || '').trim().toLowerCase() === memberSearchQuery.trim().toLowerCase()
+                      ) && (
+                        <div
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            handleQuickAddManualCustomer(memberSearchQuery.trim());
+                          }}
+                          className="p-2.5 cursor-pointer bg-emerald-50 hover:bg-emerald-100 flex items-center justify-between gap-2 transition-colors text-left"
+                        >
+                          <div className="min-w-0 flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-lg bg-emerald-600 text-white flex items-center justify-center font-black text-xs shrink-0">
+                              +
+                            </span>
+                            <div className="min-w-0">
+                              <div className="text-xs font-extrabold text-emerald-950 truncate">
+                                Tambah Pelanggan: &ldquo;{memberSearchQuery.trim()}&rdquo;
+                              </div>
+                              <div className="text-[10px] text-emerald-700 font-medium">
+                                Otomatis tersimpan ke Data Pelanggan &amp; langsung dipakai di nota
+                              </div>
+                            </div>
+                          </div>
+                          <span className="text-[10px] font-extrabold text-white bg-emerald-600 px-2 py-0.5 rounded-lg shrink-0">
+                            Enter ↵
+                          </span>
+                        </div>
+                      )}
                     {filteredCustomers.slice(0, 8).map((c) => {
                       const access = checkCustomerBranchAccess(c, currentBranchId);
                       const cAfd = getCustomerAfdelingDisplay(c);
@@ -1228,6 +1446,12 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                 </div>
               </div>
             </div>
+
+            {quickCustNotice && (
+              <div className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold animate-fadeIn">
+                {quickCustNotice}
+              </div>
+            )}
 
             {/* Selected Member Saldo & Quick Cash/Saldo Switcher Card */}
             {activeMemberDisplayName && (
@@ -1497,17 +1721,25 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
                             )
                           : ''
                       }
-                      onChange={(e) => setCashGivenInput(e.target.value.replace(/\D/g, ''))}
+                      onChange={(e) => {
+                        setCashGivenInput(e.target.value.replace(/\D/g, ''));
+                        if (cashWarningMsg) setCashWarningMsg(null);
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && cartItems.length > 0 && !isPaymentProcessing) {
                           e.preventDefault();
-                          handleTriggerPayment();
+                          openPrintConfirmationModal();
                         }
                       }}
                       placeholder={grandTotal > 0 ? grandTotal.toLocaleString('id-ID') : '0'}
                       className="w-full pl-11 pr-3.5 py-2.5 text-right font-mono font-black text-2xl sm:text-3xl bg-white border-2 border-[#d4b89c] rounded-xl text-[#2a1a12] placeholder:text-[#cbb5a2] focus:border-[#7c4e2f] focus:ring-2 focus:ring-[#7c4e2f]/20 focus:outline-hidden shadow-xs tabular-nums transition-all"
                     />
                   </div>
+                  {cashWarningMsg && (
+                    <div className="text-[11px] font-extrabold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1 animate-fadeIn">
+                      ⚠️ {cashWarningMsg}
+                    </div>
+                  )}
                 </div>
 
                 {/* Kembalian / Kurang Bayar Banner (Selalu Tampil Jelas & Besar) */}
@@ -1855,6 +2087,122 @@ export const PosCashierView: React.FC<PosCashierViewProps> = React.memo(({
         </div>
 
       </div>
+
+      {/* POPUP KONFIRMASI CETAK NOTA (F9 -> Uang Diterima -> Enter -> Pilih Cetak / Tidak Tanpa Mouse!) */}
+      {isPrintConfirmOpen && (
+        <div className="fixed inset-0 z-[80] bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4 animate-fadeIn">
+          <div className="bg-white border-2 border-[#7c4e2f] w-full max-w-md rounded-3xl shadow-2xl overflow-hidden animate-scaleUp">
+            <div className="px-5 py-4 bg-gradient-to-r from-[#6f4021] to-[#8f5b34] text-white flex items-center justify-between">
+              <div className="flex items-center space-x-2.5">
+                <div className="p-2 rounded-xl bg-white/15 text-[#fde68a]">
+                  <Printer className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-black text-base leading-tight">Cetak Struk / Nota?</h3>
+                  <p className="text-[11px] text-amber-100/90">
+                    Gunakan panah ← → lalu tekan Enter (atau tekan Y / N)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsPrintConfirmOpen(false)}
+                className="p-1.5 rounded-xl text-amber-100 hover:bg-white/15 cursor-pointer"
+                title="Batal (Esc)"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 bg-[#fcf9f5]">
+              {/* Ringkasan Nominal Besar */}
+              <div className="p-4 rounded-2xl bg-white border border-[#e4d5c7] space-y-2 shadow-2xs">
+                <div className="flex items-center justify-between text-xs text-[#634837]">
+                  <span>Metode Bayar</span>
+                  <span className="font-extrabold px-2 py-0.5 rounded-lg bg-[#faebd7] text-[#7c4e2f]">
+                    {selectedPaymentMethod}
+                  </span>
+                </div>
+                {activeMemberDisplayName && (
+                  <div className="flex items-center justify-between text-xs text-[#634837]">
+                    <span>Pelanggan</span>
+                    <span className="font-extrabold text-[#2a1a12] truncate max-w-[200px]">
+                      {activeMemberDisplayName}
+                    </span>
+                  </div>
+                )}
+                <div className="flex items-center justify-between text-sm text-[#5c3c26] pt-1 border-t border-[#f0e4d7]">
+                  <span className="font-bold">Total Belanja</span>
+                  <span className="font-mono font-black text-base text-[#2a1a12] tabular-nums">
+                    {formatRupiah(grandTotal)}
+                  </span>
+                </div>
+                {selectedPaymentMethod === 'CASH' && (
+                  <>
+                    <div className="flex items-center justify-between text-sm text-[#5c3c26]">
+                      <span className="font-bold">Uang Diterima</span>
+                      <span className="font-mono font-black text-base text-[#2a1a12] tabular-nums">
+                        {formatRupiah(cashGivenNumber > 0 ? cashGivenNumber : grandTotal)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between pt-2 border-t-2 border-dashed border-[#dfcebe]">
+                      <span className="font-extrabold text-sm text-[#166534]">KEMBALIAN</span>
+                      <span className="font-mono font-black text-2xl text-[#166534] tabular-nums">
+                        {formatRupiah(Math.max(0, (cashGivenNumber > 0 ? cashGivenNumber : grandTotal) - grandTotal))}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* 2 Tombol Pilihan Keyboard-First */}
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onMouseEnter={() => setPrintConfirmChoice('PRINT')}
+                  onClick={() => executeFinalPayment(true)}
+                  className={`py-3.5 px-3 rounded-2xl font-black text-sm flex flex-col items-center justify-center gap-1 transition-all cursor-pointer border-2 ${
+                    printConfirmChoice === 'PRINT'
+                      ? 'bg-[#166534] text-white border-[#14532d] ring-4 ring-emerald-500/30 scale-[1.02] shadow-lg'
+                      : 'bg-white text-[#166534] border-[#cce2cf] hover:bg-[#edf5ee]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <Printer className="w-4 h-4" />
+                    <span>YA, CETAK NOTA</span>
+                  </div>
+                  <span className={`text-[10px] font-mono ${printConfirmChoice === 'PRINT' ? 'text-emerald-200' : 'text-emerald-700'}`}>
+                    [Enter] / [Y]
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onMouseEnter={() => setPrintConfirmChoice('NO_PRINT')}
+                  onClick={() => executeFinalPayment(false)}
+                  className={`py-3.5 px-3 rounded-2xl font-black text-sm flex flex-col items-center justify-center gap-1 transition-all cursor-pointer border-2 ${
+                    printConfirmChoice === 'NO_PRINT'
+                      ? 'bg-[#7c4e2f] text-white border-[#5c3c26] ring-4 ring-amber-500/30 scale-[1.02] shadow-lg'
+                      : 'bg-white text-[#5c3c26] border-[#dfcebe] hover:bg-[#faebd7]'
+                  }`}
+                >
+                  <div className="flex items-center gap-1.5">
+                    <Check className="w-4 h-4" />
+                    <span>TIDAK CETAK</span>
+                  </div>
+                  <span className={`text-[10px] font-mono ${printConfirmChoice === 'NO_PRINT' ? 'text-amber-200' : 'text-[#8a6b53]'}`}>
+                    [→ + Enter] / [N]
+                  </span>
+                </button>
+              </div>
+
+              <div className="text-center text-[11px] text-[#8a6b53] font-semibold">
+                Tekan <kbd className="px-1.5 py-0.5 bg-white border border-[#dfcebe] rounded font-mono text-[10px]">Esc</kbd> untuk kembali mengubah nominal pembayaran
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* FULL-SCREEN VIEW: DAFTAR NOTA TERTUNDA (HOLD LIST) */}
       {isHeldModalOpen && (

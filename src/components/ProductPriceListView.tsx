@@ -121,6 +121,12 @@ export const ProductPriceListView: React.FC<ProductPriceListViewProps> = React.m
   const [editRackLocation, setEditRackLocation] = useState('');
   const [editCategory, setEditCategory] = useState('Sparepart AC');
   const [editUnit, setEditUnit] = useState('Pcs');
+  const [editUnitConversions, setEditUnitConversions] = useState<Array<{
+    unit: string;
+    factor: string;
+    retail_price: string;
+    barcode: string;
+  }>>([]);
 
   // Edit Image state with WebP conversion
   const [editImageUrl, setEditImageUrl] = useState<string>('');
@@ -217,6 +223,14 @@ export const ProductPriceListView: React.FC<ProductPriceListViewProps> = React.m
     setEditRackLocation(prod.rack_location);
     setEditCategory(prod.category || 'Sparepart AC');
     setEditUnit(prod.unit || 'Pcs');
+    setEditUnitConversions(
+      (prod.unit_conversions || []).map((c) => ({
+        unit: c.unit || '',
+        factor: c.factor ? String(c.factor) : '',
+        retail_price: c.retail_price ? formatRupiahInput(c.retail_price) : '',
+        barcode: c.barcode || ''
+      }))
+    );
     setEditImageUrl(prod.image_url || '');
     setEditImageMeta(null);
     setImageError(null);
@@ -252,11 +266,21 @@ export const ProductPriceListView: React.FC<ProductPriceListViewProps> = React.m
 
     setIsSaving(true);
     try {
+      const cleanedConversions = editUnitConversions
+        .map((c) => ({
+          unit: c.unit.trim(),
+          factor: Math.max(1, parseFloat(c.factor) || 0),
+          retail_price: parseRupiahInput(c.retail_price),
+          barcode: c.barcode.trim() || undefined
+        }))
+        .filter((c) => c.unit && c.factor > 0 && c.retail_price > 0);
+
       const updatedProduct: Product = {
         ...editingProduct,
         name: editName.trim(),
         category: editCategory,
         unit: editUnit,
+        unit_conversions: cleanedConversions.length > 0 ? cleanedConversions : undefined,
         buy_price: parseRupiahInput(editBuyPrice),
         retail_price: parseRupiahInput(editRetailPrice),
         wholesale_price: parseRupiahInput(editWholesalePrice),
@@ -1298,6 +1322,120 @@ export const ProductPriceListView: React.FC<ProductPriceListViewProps> = React.m
                     className="w-full px-3 py-1.5 bg-[#fcf9f5] text-[#3d2617] font-mono font-semibold rounded-lg border border-[#ddc3aa] text-center"
                   />
                 </div>
+              </div>
+
+              {/* Konversi Satuan (Multi-Satuan: 1 Dus isi berapa & Harga Jual berapa) */}
+              <div className="p-3.5 bg-white rounded-2xl border border-[#e5d0be] shadow-xs space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-bold text-[#3d2617] text-xs">Konversi Satuan (Dus / Pak / Bal)</div>
+                    <div className="text-[10px] text-[#8a6b53]">
+                      Satuan dasar: <b>1 {editUnit || 'Pcs'}</b>. Atur isi &amp; harga jual per satuan besar.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditUnitConversions((prev) => [
+                        ...prev,
+                        { unit: prev.length === 0 ? 'Dus' : 'Pak', factor: '', retail_price: '', barcode: '' }
+                      ])
+                    }
+                    className="px-2.5 py-1 bg-[#faebd7] hover:bg-[#f2d8b7] text-[#5c3c26] border border-[#dfbf9c] rounded-xl text-[11px] font-extrabold shrink-0 cursor-pointer"
+                  >
+                    + Tambah Satuan
+                  </button>
+                </div>
+
+                {editUnitConversions.length > 0 && (
+                  <div className="space-y-1.5">
+                    {editUnitConversions.map((conv, idx) => {
+                      const fNum = Math.max(0, parseFloat(conv.factor) || 0);
+                      const pNum = parseRupiahInput(conv.retail_price);
+                      const perBase = fNum > 0 && pNum > 0 ? Math.round(pNum / fNum) : 0;
+                      return (
+                        <div key={idx} className="p-2 bg-[#fcf9f5] rounded-xl border border-[#e5d0be] space-y-1">
+                          <div className="grid grid-cols-12 gap-1.5 items-end">
+                            <div className="col-span-3">
+                              <label className="text-[10px] font-bold text-[#634837] block">Satuan</label>
+                              <input
+                                type="text"
+                                value={conv.unit}
+                                onChange={(e) =>
+                                  setEditUnitConversions((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, unit: e.target.value } : r))
+                                  )
+                                }
+                                placeholder="Dus"
+                                className="w-full px-2 py-1 bg-white text-[#3d2617] rounded-lg border border-[#ddc3aa] text-xs font-bold"
+                              />
+                            </div>
+                            <div className="col-span-3">
+                              <label className="text-[10px] font-bold text-[#634837] block">Isi ({editUnit || 'Pcs'})</label>
+                              <input
+                                type="number"
+                                min="1"
+                                step="any"
+                                value={conv.factor}
+                                onChange={(e) =>
+                                  setEditUnitConversions((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, factor: e.target.value } : r))
+                                  )
+                                }
+                                placeholder="40"
+                                className="w-full px-2 py-1 bg-white text-[#3d2617] rounded-lg border border-[#ddc3aa] text-xs font-mono font-bold text-center"
+                              />
+                            </div>
+                            <div className="col-span-3">
+                              <label className="text-[10px] font-bold text-[#634837] block">Harga Jual (Rp)</label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={conv.retail_price}
+                                onChange={(e) =>
+                                  setEditUnitConversions((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, retail_price: formatRupiahInput(e.target.value) } : r))
+                                  )
+                                }
+                                placeholder="115.000"
+                                className="w-full px-2 py-1 bg-white text-[#166534] rounded-lg border border-[#ddc3aa] text-xs font-mono font-bold"
+                              />
+                            </div>
+                            <div className="col-span-2">
+                              <label className="text-[10px] font-bold text-[#634837] block">Barcode</label>
+                              <input
+                                type="text"
+                                value={conv.barcode}
+                                onChange={(e) =>
+                                  setEditUnitConversions((prev) =>
+                                    prev.map((r, i) => (i === idx ? { ...r, barcode: e.target.value } : r))
+                                  )
+                                }
+                                placeholder="Ops."
+                                className="w-full px-1.5 py-1 bg-white text-[#3d2617] rounded-lg border border-[#ddc3aa] text-[10px] font-mono"
+                              />
+                            </div>
+                            <div className="col-span-1 flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => setEditUnitConversions((prev) => prev.filter((_, i) => i !== idx))}
+                                className="p-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                          {conv.unit && fNum > 0 && (
+                            <div className="text-[10px] text-[#5c3c26] flex justify-between">
+                              <span>1 {conv.unit} = <b>{fNum} {editUnit || 'Pcs'}</b></span>
+                              {perBase > 0 && <span className="font-mono text-[#166534] font-bold">≈ Rp {perBase.toLocaleString('id-ID')}/{editUnit || 'Pcs'}</span>}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* Profit & Margin Live Preview */}

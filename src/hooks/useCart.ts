@@ -60,27 +60,41 @@ export function useCart(activeStoreId?: string) {
     } catch {}
   }, []);
 
-  // Add item or increment qty with wholesale evaluation
-  const addItem = useCallback((product: Product, quantityToAdd = 1) => {
+  // Add item or increment qty with wholesale & multi-unit conversion evaluation
+  const addItem = useCallback((product: Product, quantityToAdd = 1, preferredUnit?: string) => {
     const cleanId = String(product.id).trim().toLowerCase();
     const cleanBarcode = product.barcode ? String(product.barcode).trim().toLowerCase() : '';
+    const baseUnit = product.unit || 'Pcs';
+    const conversions = Array.isArray(product.unit_conversions) ? product.unit_conversions : [];
+    const chosenConv = preferredUnit
+      ? conversions.find((c) => c.unit.toLowerCase() === preferredUnit.toLowerCase())
+      : undefined;
+
     setItems((prevItems) => {
       const existingIndex = prevItems.findIndex((item) => {
         const itemPId = String(item.product_id).trim().toLowerCase();
         const itemBc = item.barcode ? String(item.barcode).trim().toLowerCase() : '';
-        return itemPId === cleanId || (cleanBarcode && itemBc && itemBc === cleanBarcode);
+        const sameProd = itemPId === cleanId || (cleanBarcode && itemBc && itemBc === cleanBarcode);
+        if (!sameProd) return false;
+        if (chosenConv) {
+          return (item.unit || '').toLowerCase() === chosenConv.unit.toLowerCase();
+        }
+        return true;
       });
-      const maxAllowed = product.stock > 0 ? product.stock : 999999;
 
       if (existingIndex > -1) {
         const currentItem = prevItems[existingIndex];
+        const factor = currentItem.unit_factor || 1;
+        const maxAllowed = product.stock > 0 ? Math.max(1, Math.floor(product.stock / factor)) : 999999;
         const newQty = Math.min(maxAllowed, currentItem.qty + quantityToAdd);
-        const isWholesale = newQty >= product.min_wholesale_qty;
-        const priceApplied = isWholesale ? product.wholesale_price : product.retail_price;
+        const isConverted = factor > 1;
+        const isWholesale = !isConverted && newQty >= currentItem.min_wholesale_qty;
+        const priceApplied = isWholesale ? currentItem.wholesale_price : currentItem.retail_price;
 
         const updated = [...prevItems];
         const updatedItem: CartItem = {
           ...currentItem,
+          unit_conversions: conversions.length > 0 ? conversions : currentItem.unit_conversions,
           qty: newQty,
           is_wholesale: isWholesale,
           price_applied: priceApplied,
@@ -90,20 +104,31 @@ export function useCart(activeStoreId?: string) {
         lastChangedItemRef.current = updatedItem;
         return updated;
       } else {
+        const factor = chosenConv ? Math.max(1, Number(chosenConv.factor) || 1) : 1;
+        const maxAllowed = product.stock > 0 ? Math.max(1, Math.floor(product.stock / factor)) : 999999;
         const initialQty = Math.min(maxAllowed, Math.max(1, quantityToAdd));
-        const isWholesale = initialQty >= product.min_wholesale_qty;
-        const priceApplied = isWholesale ? product.wholesale_price : product.retail_price;
+        const activeRetail = chosenConv ? Number(chosenConv.retail_price) || product.retail_price : product.retail_price;
+        const activeWholesale = chosenConv
+          ? Number(chosenConv.wholesale_price || chosenConv.retail_price) || activeRetail
+          : product.wholesale_price;
+        const isWholesale = !chosenConv && initialQty >= product.min_wholesale_qty;
+        const priceApplied = isWholesale ? activeWholesale : activeRetail;
 
         const newItem: CartItem = {
           product_id: product.id,
           product_name: product.name,
-          buy_price: product.buy_price,
-          retail_price: product.retail_price,
-          wholesale_price: product.wholesale_price,
+          buy_price: product.buy_price * factor,
+          retail_price: activeRetail,
+          wholesale_price: activeWholesale,
           min_wholesale_qty: product.min_wholesale_qty,
-          unit: product.unit,
+          unit: chosenConv ? chosenConv.unit : baseUnit,
+          base_unit: baseUnit,
+          base_retail_price: product.retail_price,
+          base_wholesale_price: product.wholesale_price,
+          unit_factor: factor,
+          unit_conversions: conversions.length > 0 ? conversions : undefined,
           stock: product.stock,
-          barcode: product.barcode,
+          barcode: chosenConv?.barcode || product.barcode,
           qty: initialQty,
           is_wholesale: isWholesale,
           price_applied: priceApplied,
@@ -113,6 +138,44 @@ export function useCart(activeStoreId?: string) {
         return [newItem, ...prevItems];
       }
     });
+  }, []);
+
+  const changeItemUnit = useCallback((productId: string, newUnitName: string) => {
+    const cleanId = String(productId).trim();
+    setItems((prevItems) =>
+      prevItems.map((item) => {
+        if (String(item.product_id).trim() !== cleanId) return item;
+        const baseUnit = item.base_unit || item.unit || 'Pcs';
+        const baseRetail = item.base_retail_price ?? item.retail_price;
+        const baseWholesale = item.base_wholesale_price ?? item.wholesale_price;
+        const baseBuy = item.unit_factor && item.unit_factor > 1 ? item.buy_price / item.unit_factor : item.buy_price;
+        const conv = (item.unit_conversions || []).find(
+          (c) => c.unit.toLowerCase() === newUnitName.toLowerCase()
+        );
+
+        const factor = conv ? Math.max(1, Number(conv.factor) || 1) : 1;
+        const activeRetail = conv ? Number(conv.retail_price) || baseRetail : baseRetail;
+        const activeWholesale = conv
+          ? Number(conv.wholesale_price || conv.retail_price) || activeRetail
+          : baseWholesale;
+        const isWholesale = !conv && item.qty >= item.min_wholesale_qty;
+        const priceApplied = isWholesale ? activeWholesale : activeRetail;
+
+        const nextItem: CartItem = {
+          ...item,
+          unit: conv ? conv.unit : baseUnit,
+          unit_factor: factor,
+          buy_price: baseBuy * factor,
+          retail_price: activeRetail,
+          wholesale_price: activeWholesale,
+          is_wholesale: isWholesale,
+          price_applied: priceApplied,
+          subtotal_item: item.qty * priceApplied
+        };
+        lastChangedItemRef.current = nextItem;
+        return nextItem;
+      })
+    );
   }, []);
 
   const updateQuantity = useCallback((productId: string, newQty: number) => {
@@ -125,9 +188,10 @@ export function useCart(activeStoreId?: string) {
       }
       return prevItems.map((item) => {
         if (String(item.product_id).trim() === cleanId) {
-          const maxAllowed = item.stock > 0 ? item.stock : 999999;
+          const factor = item.unit_factor || 1;
+          const maxAllowed = item.stock > 0 ? Math.max(1, Math.floor(item.stock / factor)) : 999999;
           const clampedQty = Math.min(maxAllowed, newQty);
-          const isWholesale = clampedQty >= item.min_wholesale_qty;
+          const isWholesale = factor <= 1 && clampedQty >= item.min_wholesale_qty;
           const priceApplied = isWholesale ? item.wholesale_price : item.retail_price;
           const nextItem: CartItem = {
             ...item,
@@ -442,6 +506,7 @@ export function useCart(activeStoreId?: string) {
     setTaxRate,
     addItem,
     updateQuantity,
+    changeItemUnit,
     removeItem,
     clearCart,
     subtotal,

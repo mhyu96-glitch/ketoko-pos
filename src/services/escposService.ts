@@ -329,7 +329,8 @@ export class ESCPOSBuilder {
           this.addLine(prodLine);
         }
         this.bold(false);
-        const qtyPrice = `  ${item.qty} X ${up(formatRupiah(item.price_applied))}` + (item.is_wholesale ? ' [G]' : '');
+        const unitLabel = up((item.unit || 'PCS').trim());
+        const qtyPrice = `  ${item.qty} ${unitLabel} X ${up(formatRupiah(item.price_applied))}` + (item.is_wholesale ? ' [G]' : '');
         this.addLine(formatRow(qtyPrice, up(formatRupiah(item.subtotal_item)), width));
       }
 
@@ -421,7 +422,8 @@ export class ESCPOSBuilder {
 
       for (const item of transaction.items) {
         const amtStr = formatRupiah(item.subtotal_item);
-        const prefix = `${item.qty}x `;
+        const unitLabel = (item.unit || 'Pcs').trim();
+        const prefix = `${item.qty} ${unitLabel} `;
         const maxName = Math.max(6, width - amtStr.length - prefix.length - 1);
         this.addLine(formatRow(`${prefix}${item.product_name.slice(0, maxName)}`, amtStr, width));
       }
@@ -511,7 +513,8 @@ export class ESCPOSBuilder {
           this.addLine(prodLine);
         }
         this.bold(false);
-        const qtyPrice = `   ${item.qty} x @ ${formatRupiah(item.price_applied)}` + (item.is_wholesale ? ' [G]' : '');
+        const unitLabel = (item.unit || 'Pcs').trim();
+        const qtyPrice = `   ${item.qty} ${unitLabel} x @ ${formatRupiah(item.price_applied)}` + (item.is_wholesale ? ' [G]' : '');
         this.addLine(formatRow(qtyPrice, formatRupiah(item.subtotal_item), width));
       }
 
@@ -636,7 +639,8 @@ export class ESCPOSBuilder {
         this.addLine(nameLines[k]);
       }
       this.bold(false);
-      const qtyLine = `  ${item.qty}x @ ${formatRupiah(item.price_applied)}` + (item.is_wholesale ? ' [Grosir]' : '');
+      const unitLabel = (item.unit || 'Pcs').trim();
+      const qtyLine = `  ${item.qty} ${unitLabel} x @ ${formatRupiah(item.price_applied)}` + (item.is_wholesale ? ' [Grosir]' : '');
       this.addLine(qtyLine.slice(0, width));
     }
 
@@ -1558,7 +1562,7 @@ export async function printThermalReceiptSpooler(
             <div class="item-block">
               <div class="item-title">${idx + 1}. ${escapeReceiptHtml(item.product_name)}</div>
               <div class="row">
-                <span class="lbl" style="padding-left:6px;">${item.qty} X ${formatRupiah(item.price_applied)}${item.is_wholesale ? ' [G]' : ''}</span>
+                <span class="lbl" style="padding-left:4px;">${item.qty} ${escapeReceiptHtml((item.unit || 'PCS').toUpperCase())} X ${formatRupiah(item.price_applied)}${item.is_wholesale ? ' [G]' : ''}</span>
                 <span class="amt-bold">${formatRupiah(item.subtotal_item)}</span>
               </div>
             </div>
@@ -1626,7 +1630,7 @@ export async function printThermalReceiptSpooler(
             .map(
               (item) => `
             <div class="row">
-              <span class="lbl bold">${item.qty}x ${escapeReceiptHtml(item.product_name)}</span>
+              <span class="lbl bold">${item.qty} ${escapeReceiptHtml(item.unit || 'Pcs')} ${escapeReceiptHtml(item.product_name)}</span>
               <span class="amt-bold">${formatRupiah(item.subtotal_item)}</span>
             </div>
           `
@@ -1681,7 +1685,7 @@ export async function printThermalReceiptSpooler(
               <div class="item-block" style="border-bottom:1px dashed #000;padding-bottom:2px;">
                 <div class="item-title">${idx + 1}. ${escapeReceiptHtml(item.product_name)}</div>
                 <div class="row">
-                  <span class="lbl" style="padding-left:4px;">${item.qty} x ${formatRupiah(item.price_applied)}</span>
+                  <span class="lbl" style="padding-left:4px;">${item.qty} ${escapeReceiptHtml(item.unit || 'Pcs')} x ${formatRupiah(item.price_applied)}</span>
                   <span class="amt-bold">${formatRupiah(item.subtotal_item)}</span>
                 </div>
               </div>
@@ -1744,7 +1748,7 @@ export async function printThermalReceiptSpooler(
             <div class="item-block">
               <div class="item-title">${idx + 1}. ${escapeReceiptHtml(item.product_name)}</div>
               <div class="row">
-                <span class="lbl" style="padding-left:6px;">${item.qty} x ${formatRupiah(item.price_applied)}${item.is_wholesale ? ' (Grosir)' : ''}</span>
+                <span class="lbl" style="padding-left:4px;">${item.qty} ${escapeReceiptHtml(item.unit || 'Pcs')} x ${formatRupiah(item.price_applied)}${item.is_wholesale ? ' (Grosir)' : ''}</span>
                 <span class="amt-bold">${formatRupiah(item.subtotal_item)}</span>
               </div>
             </div>
@@ -1817,10 +1821,10 @@ export async function printThermalReceiptSpooler(
       width: ${printWidthMm}mm !important;
       max-width: ${printWidthMm}mm !important;
       margin: 0 !important;
-      padding: ${is80 ? '1.5mm 1mm 5mm 1mm' : '1mm 0.4mm 4mm 0.2mm'} !important;
+      padding: ${is80 ? '1mm 0.4mm 5mm 0.4mm' : '0.8mm 0.2mm 4mm 0.2mm'} !important;
       font-family: 'Courier New', Courier, 'Liberation Mono', monospace;
-      font-size: ${is80 ? '12px' : style === 'compact' ? '10px' : '10.5px'};
-      line-height: 1.28;
+      font-size: ${is80 ? '14px' : style === 'compact' ? '11.5px' : '12px'};
+      line-height: 1.25;
       color: #000000;
       background: #ffffff;
       font-weight: 700;
@@ -1833,7 +1837,7 @@ export async function printThermalReceiptSpooler(
     .right { text-align: right; }
     .bold { font-weight: 700; }
     .title {
-      font-size: ${is80 ? '14px' : '12px'};
+      font-size: ${is80 ? '17px' : '14px'};
       font-weight: 700;
       line-height: 1.2;
       margin-bottom: 1.5px;
@@ -1841,7 +1845,7 @@ export async function printThermalReceiptSpooler(
       overflow-wrap: break-word;
     }
     .sub {
-      font-size: ${is80 ? '11px' : '9.5px'};
+      font-size: ${is80 ? '12.5px' : '10.5px'};
       line-height: 1.25;
       word-break: break-word;
       overflow-wrap: break-word;
@@ -1885,7 +1889,7 @@ export async function printThermalReceiptSpooler(
     }
     .item-block { width: 100%; margin: 2px 0; }
     .item-title { font-weight: 700; line-height: 1.25; word-break: break-word; overflow-wrap: break-word; }
-    .total-row { font-size: ${is80 ? '13.5px' : '11.5px'}; font-weight: 700; padding: 1.5px 0; }
+    .total-row { font-size: ${is80 ? '16px' : '13.5px'}; font-weight: 700; padding: 1.5px 0; }
     .logo { max-width: ${is80 ? '34mm' : '24mm'}; max-height: 16mm; object-fit: contain; margin: 0 auto 2px auto; display: block; filter: grayscale(100%) contrast(250%); image-rendering: pixelated; }
     .badge { border: 1px solid #000000; padding: 1px 4px; font-weight: 700; display: inline-block; margin: 2px 0; font-size: ${is80 ? '10.5px' : '9.5px'}; }
   </style>

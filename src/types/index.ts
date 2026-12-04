@@ -1,3 +1,11 @@
+export interface ProductUnitConversion {
+  unit: string;
+  factor: number; // Isi per 1 satuan konversi dalam satuan dasar (misal 1 Dus = 40 Pcs -> factor = 40)
+  retail_price: number;
+  wholesale_price?: number;
+  barcode?: string;
+}
+
 export interface Product {
   id: string;
   barcode: string;
@@ -9,6 +17,7 @@ export interface Product {
   min_wholesale_qty: number;
   stock: number;
   unit: string;
+  unit_conversions?: ProductUnitConversion[];
   rack_location: string;
   min_stock_alert: number;
   image_url?: string;
@@ -30,6 +39,11 @@ export interface CartItem {
   min_wholesale_qty: number;
   stock: number;
   unit: string;
+  base_unit?: string;
+  base_retail_price?: number;
+  base_wholesale_price?: number;
+  unit_factor?: number; // Jumlah satuan dasar yang dipotong dari stok per 1 qty satuan terpilih
+  unit_conversions?: ProductUnitConversion[];
   qty: number;
   price_applied: number;
   is_wholesale: boolean;
@@ -41,6 +55,7 @@ export interface TransactionItem {
   product_name: string;
   barcode?: string;
   unit?: string;
+  unit_factor?: number;
   qty: number;
   buy_price?: number;
   price_applied: number;

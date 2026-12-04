@@ -10,10 +10,12 @@ import {
   Trash2, 
   Sparkles, 
   Loader2,
-  AlertCircle
+  AlertCircle,
+  Plus,
+  Layers
 } from 'lucide-react';
 import { db } from '../db';
-import type { Product } from '../types';
+import type { Product, ProductUnitConversion } from '../types';
 import { convertImageFileToWebP, type ImageConversionResult } from '../utils/imageConverter';
 import { CustomSelect } from './CustomSelect';
 import { syncService } from '../services/syncService';
@@ -108,10 +110,16 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({
     'Umum'
   ]);
 
-  // Unit state
+  // Unit state + Multi-Unit Conversion (misal: 1 Dus isi 40 Pcs, harga jual Rp 115.000)
   const [unit, setUnit] = useState('Pcs');
   const [isCustomUnit, setIsCustomUnit] = useState(false);
   const [customUnitInput, setCustomUnitInput] = useState('');
+  const [unitConversions, setUnitConversions] = useState<Array<{
+    unit: string;
+    factor: string;
+    retail_price: string;
+    barcode: string;
+  }>>([]);
 
   // Prices & Stock - string state untuk format titik ribuan (e.g. "15.555.555")
   const [buyPrice, setBuyPrice] = useState<string>('');
@@ -168,6 +176,7 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({
     setCustomUnitInput('');
     setCategory('Sparepart AC');
     setUnit('Pcs');
+    setUnitConversions([]);
     setBuyPrice('');
     setRetailPrice('');
     setWholesalePrice('');
@@ -326,6 +335,15 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({
         }
       }
 
+      const cleanedConversions: ProductUnitConversion[] = unitConversions
+        .map((c) => ({
+          unit: c.unit.trim(),
+          factor: Math.max(1, parseFloat(c.factor) || 0),
+          retail_price: parseRupiah(c.retail_price),
+          barcode: c.barcode.trim() || undefined
+        }))
+        .filter((c) => c.unit && c.factor > 0 && c.retail_price > 0);
+
       const newProduct: Product = {
         id: finalSkuId,
         store_id: syncService.getActiveStoreId(),
@@ -333,6 +351,7 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({
         name: name.trim(),
         category: finalCategory,
         unit: finalUnit,
+        unit_conversions: cleanedConversions.length > 0 ? cleanedConversions : undefined,
         rack_location: rackLocation.trim() || 'Gudang Utama',
         buy_price: parsedBuyPrice,
         retail_price: parsedRetailPrice,
@@ -797,6 +816,148 @@ export const NewProductModal: React.FC<NewProductModalProps> = ({
                 />
               </div>
             </div>
+          </div>
+
+          {/* Row 4.b: Konversi Satuan (Multi-Satuan: 1 Dus isi berapa & Harga Jual berapa) */}
+          <div className="p-3.5 bg-white rounded-2xl border border-[#e5d0be] space-y-2.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <span className="text-[#3d2617] font-bold text-xs flex items-center">
+                  <Layers className="w-3.5 h-3.5 mr-1.5 text-[#7c4e2f]" />
+                  Konversi Satuan (Misal: 1 Dus / Pak / Bal)
+                </span>
+                <p className="text-[10px] text-[#8a6b53] mt-0.5">
+                  Satuan dasar saat ini: <b>1 {unit || 'Pcs'}</b>. Tambahkan satuan besar beserta jumlah isi &amp; harga jualnya.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() =>
+                  setUnitConversions((prev) => [
+                    ...prev,
+                    { unit: prev.length === 0 ? 'Dus' : 'Pak', factor: '', retail_price: '', barcode: '' }
+                  ])
+                }
+                className="px-2.5 py-1.5 bg-[#faebd7] hover:bg-[#f2d8b7] text-[#5c3c26] border border-[#dfbf9c] rounded-xl text-[11px] font-extrabold flex items-center space-x-1 shrink-0 transition-colors cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Tambah Satuan</span>
+              </button>
+            </div>
+
+            {unitConversions.length === 0 ? (
+              <div className="text-[11px] text-[#8a6b53] bg-[#fcf9f5] border border-dashed border-[#ddc3aa] rounded-xl px-3 py-2">
+                Belum ada konversi satuan. Klik <b>+ Tambah Satuan</b> jika barang ini juga dijual per <b>Dus / Pak / Lusin / Bal</b>.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {unitConversions.map((conv, idx) => {
+                  const fNum = Math.max(0, parseFloat(conv.factor) || 0);
+                  const pNum = parseRupiah(conv.retail_price);
+                  const perBase = fNum > 0 && pNum > 0 ? Math.round(pNum / fNum) : 0;
+                  return (
+                    <div key={idx} className="p-2.5 bg-[#fcf9f5] rounded-xl border border-[#e5d0be] space-y-1.5">
+                      <div className="grid grid-cols-12 gap-2 items-end">
+                        <div className="col-span-3">
+                          <label className="text-[10px] font-bold text-[#634837] block mb-0.5">Nama Satuan</label>
+                          <input
+                            type="text"
+                            list="ketoko-conv-unit-list"
+                            value={conv.unit}
+                            onChange={(e) =>
+                              setUnitConversions((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, unit: e.target.value } : r))
+                              )
+                            }
+                            placeholder="Dus / Pak"
+                            className="w-full px-2 py-1.5 bg-white text-[#3d2617] rounded-lg border border-[#ddc3aa] text-xs font-bold"
+                          />
+                        </div>
+                        <div className="col-span-3">
+                          <label className="text-[10px] font-bold text-[#634837] block mb-0.5">Isi ({unit || 'Pcs'})</label>
+                          <input
+                            type="number"
+                            min="1"
+                            step="any"
+                            value={conv.factor}
+                            onChange={(e) =>
+                              setUnitConversions((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, factor: e.target.value } : r))
+                              )
+                            }
+                            placeholder="Misal: 40"
+                            className="w-full px-2 py-1.5 bg-white text-[#3d2617] rounded-lg border border-[#ddc3aa] text-xs font-mono font-bold text-center"
+                          />
+                        </div>
+                        <div className="col-span-3">
+                          <label className="text-[10px] font-bold text-[#634837] block mb-0.5">Harga Jual (Rp)</label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={conv.retail_price}
+                            onChange={(e) =>
+                              setUnitConversions((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, retail_price: formatRupiah(e.target.value) } : r))
+                              )
+                            }
+                            placeholder="115.000"
+                            className="w-full px-2 py-1.5 bg-white text-[#166534] rounded-lg border border-[#ddc3aa] text-xs font-mono font-bold"
+                          />
+                        </div>
+                        <div className="col-span-2">
+                          <label className="text-[10px] font-bold text-[#634837] block mb-0.5">Barcode</label>
+                          <input
+                            type="text"
+                            value={conv.barcode}
+                            onChange={(e) =>
+                              setUnitConversions((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, barcode: e.target.value } : r))
+                              )
+                            }
+                            placeholder="Opsional"
+                            className="w-full px-2 py-1.5 bg-white text-[#3d2617] rounded-lg border border-[#ddc3aa] text-[11px] font-mono"
+                          />
+                        </div>
+                        <div className="col-span-1 flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setUnitConversions((prev) => prev.filter((_, i) => i !== idx))}
+                            title="Hapus satuan konversi"
+                            className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      {conv.unit && fNum > 0 && (
+                        <div className="text-[10px] text-[#5c3c26] font-semibold flex items-center justify-between pt-0.5">
+                          <span>
+                            ✓ <b>1 {conv.unit}</b> = <b>{fNum} {unit || 'Pcs'}</b> (otomatis potong {fNum} stok saat terjual)
+                          </span>
+                          {perBase > 0 && (
+                            <span className="font-mono text-[#166534] font-bold">
+                              ≈ Rp {perBase.toLocaleString('id-ID')} / {unit || 'Pcs'}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+                <datalist id="ketoko-conv-unit-list">
+                  <option value="Dus" />
+                  <option value="Pak" />
+                  <option value="Bal" />
+                  <option value="Lusin" />
+                  <option value="Box" />
+                  <option value="Renteng" />
+                  <option value="Karton" />
+                  <option value="Sak" />
+                  <option value="Slop" />
+                  <option value="Kodi" />
+                </datalist>
+              </div>
+            )}
           </div>
 
           {/* Row 5: Stok Awal & Alert Minimum */}

@@ -923,7 +923,8 @@ export class SyncService {
     const soldMap = new Map<string, number>();
     for (const item of trxToSave.items) {
       const pId = String(item.product_id).trim();
-      soldMap.set(pId, (soldMap.get(pId) || 0) + (Number(item.qty) || 0));
+      const factor = Math.max(1, Number(item.unit_factor) || 1);
+      soldMap.set(pId, (soldMap.get(pId) || 0) + (Number(item.qty) || 0) * factor);
     }
     const nowIso = new Date().toISOString();
 
@@ -3168,6 +3169,7 @@ export class SyncService {
               store_id: cp.store_id || storeId,
               min_wholesale_qty: Number(cp.min_wholesale_qty ?? local?.min_wholesale_qty) || 1,
               min_stock_alert: Number(cp.min_stock_alert ?? local?.min_stock_alert) || 5,
+              unit_conversions: local?.unit_conversions,
               image_url: cp.image_url || local?.image_url || ''
             };
           });
@@ -3576,6 +3578,7 @@ export class SyncService {
 
         const debtsPayload = localDebts.map(d => ({
           id: d.id,
+          store_id: storeId,
           supplier_id: d.supplier_id || null,
           supplier_name: d.supplier_name || 'Supplier Umum',
           invoice_number: d.invoice_number,
@@ -3595,13 +3598,19 @@ export class SyncService {
         }
       }
 
-      // 2. Pull cloud debts for this store
-      if (storeId === 'store-01') {
-        const { data: cloudDebts } = await supabase.from('debts').select('*');
+      // 2. Pull cloud debts for this store (strict store_id isolation)
+      {
+        let debtQuery = supabase.from('debts').select('*');
+        if (storeId === 'store-01') {
+          debtQuery = debtQuery.or('store_id.eq.store-01,store_id.is.null');
+        } else {
+          debtQuery = debtQuery.eq('store_id', storeId);
+        }
+        const { data: cloudDebts } = await debtQuery;
         if (cloudDebts && cloudDebts.length > 0) {
           await db.debts.bulkPut(cloudDebts.map((d: any) => ({
             id: d.id,
-            store_id: storeId,
+            store_id: d.store_id || storeId,
             supplier_id: d.supplier_id || undefined,
             supplier_name: d.supplier_name,
             invoice_number: d.invoice_number,
@@ -3629,6 +3638,7 @@ export class SyncService {
 
         const recsPayload = localRecs.map(r => ({
           id: r.id,
+          store_id: storeId,
           customer_id: r.customer_id || null,
           customer_name: r.customer_name || 'Pelanggan Umum',
           transaction_id: r.transaction_id || null,
@@ -3649,13 +3659,19 @@ export class SyncService {
         }
       }
 
-      // 4. Pull cloud receivables for this store
-      if (storeId === 'store-01') {
-        const { data: cloudRecs } = await supabase.from('receivables').select('*');
+      // 4. Pull cloud receivables for this store (strict store_id isolation)
+      {
+        let recQuery = supabase.from('receivables').select('*');
+        if (storeId === 'store-01') {
+          recQuery = recQuery.or('store_id.eq.store-01,store_id.is.null');
+        } else {
+          recQuery = recQuery.eq('store_id', storeId);
+        }
+        const { data: cloudRecs } = await recQuery;
         if (cloudRecs && cloudRecs.length > 0) {
           await db.receivables.bulkPut(cloudRecs.map((r: any) => ({
             id: r.id,
-            store_id: storeId,
+            store_id: r.store_id || storeId,
             customer_id: r.customer_id || undefined,
             customer_name: r.customer_name,
             transaction_id: r.transaction_id || undefined,

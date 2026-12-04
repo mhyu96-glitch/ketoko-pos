@@ -446,6 +446,7 @@ export const App: React.FC = () => {
   const [isPaymentProcessing, setIsPaymentProcessing] = useState(false);
   const isPaymentProcessingRef = useRef(false);
   const [isReceiptOpen, setIsReceiptOpen] = useState(false);
+  const [receiptAutoPrintOverride, setReceiptAutoPrintOverride] = useState<boolean | undefined>(undefined);
   const [activeReceipt, setActiveReceipt] = useState<Transaction | null>(null);
   const [selectedInvoiceTrx, setSelectedInvoiceTrx] = useState<Transaction | null>(null);
   const [isRecentTrxOpen, setIsRecentTrxOpen] = useState(false);
@@ -648,6 +649,7 @@ export const App: React.FC = () => {
     setTaxRate,
     addItem: addToCart,
     updateQuantity: updateCartQty,
+    changeItemUnit,
     removeItem: removeCartItem,
     clearCart,
     subtotal,
@@ -1922,6 +1924,23 @@ export const App: React.FC = () => {
 
       // 1. Instant O(1) Barcode Map Lookup (< 0.05ms)
       let product = barcodeIndex.get(raw);
+      let matchedConvUnit: string | undefined;
+
+      // 1.b Cek barcode khusus satuan konversi (misal barcode Dus / Pak)
+      if (!product) {
+        const lenC = products.length;
+        for (let i = 0; i < lenC; i++) {
+          const p = products[i];
+          if (Array.isArray(p.unit_conversions) && p.unit_conversions.length > 0) {
+            const conv = p.unit_conversions.find((c) => c.barcode && c.barcode.trim().toLowerCase() === clean);
+            if (conv) {
+              product = p;
+              matchedConvUnit = conv.unit;
+              break;
+            }
+          }
+        }
+      }
 
       // 2. Instant O(1) SKU / Product ID Lookup (< 0.05ms)
       if (!product) {
@@ -1949,7 +1968,7 @@ export const App: React.FC = () => {
       const latencyMs = end - start;
 
       if (product) {
-        addToCart(product, 1);
+        addToCart(product, 1, matchedConvUnit);
         return { found: true, product, latencyMs };
       }
 
@@ -1967,6 +1986,7 @@ export const App: React.FC = () => {
     due_date?: string;
     notes?: string;
     custom_created_at?: string;
+    should_print?: boolean;
   }) => {
     if (cartItems.length === 0 || isPaymentProcessingRef.current) return;
     isPaymentProcessingRef.current = true;
@@ -2054,16 +2074,17 @@ export const App: React.FC = () => {
           : memberBalanceBefore
         : undefined;
 
-      // Consolidate duplicate items in cart to guarantee 100% strictly 1 row per product
+      // Consolidate duplicate items in cart (per product_id + unit agar satuan Dus & Pcs tetap terpisah rapi di nota)
       const consolidatedItemsMap = new Map<string, CartItem>();
       for (const item of cartItems) {
-        const pId = String(item.product_id).trim();
-        const existing = consolidatedItemsMap.get(pId);
+        const key = `${String(item.product_id).trim()}::${String(item.unit || 'Pcs').trim().toLowerCase()}`;
+        const existing = consolidatedItemsMap.get(key);
         if (existing) {
           const totalQty = existing.qty + item.qty;
-          const isWholesale = existing.min_wholesale_qty ? totalQty >= existing.min_wholesale_qty : false;
+          const isConverted = (existing.unit_factor || 1) > 1;
+          const isWholesale = !isConverted && existing.min_wholesale_qty ? totalQty >= existing.min_wholesale_qty : false;
           const price = isWholesale && existing.wholesale_price ? existing.wholesale_price : (existing.retail_price || existing.price_applied);
-          consolidatedItemsMap.set(pId, {
+          consolidatedItemsMap.set(key, {
             ...existing,
             qty: totalQty,
             is_wholesale: isWholesale,
@@ -2071,7 +2092,7 @@ export const App: React.FC = () => {
             subtotal_item: totalQty * price
           });
         } else {
-          consolidatedItemsMap.set(pId, { ...item });
+          consolidatedItemsMap.set(key, { ...item });
         }
       }
       const finalCartItems = Array.from(consolidatedItemsMap.values());
@@ -2248,7 +2269,8 @@ export const App: React.FC = () => {
         const soldMap = new Map<string, number>();
         for (const item of newTrx.items) {
           const pId = String(item.product_id).trim();
-          soldMap.set(pId, (soldMap.get(pId) || 0) + (Number(item.qty) || 0));
+          const factor = Math.max(1, Number(item.unit_factor) || 1);
+          soldMap.set(pId, (soldMap.get(pId) || 0) + (Number(item.qty) || 0) * factor);
         }
         return prev.map(p => {
           const pId = String(p.id).trim();
@@ -2302,7 +2324,20 @@ export const App: React.FC = () => {
     window.dispatchEvent(new CustomEvent('ketoko_new_transaction'));
     setIsPaymentOpen(false);
     setActiveReceipt(newTrx);
-    setIsReceiptOpen(true);
+    if (paymentData.should_print === false) {
+      // Kasir memilih "Simpan Tanpa Cetak" di popup F9->Enter: langsung siap transaksi berikutnya!
+      setReceiptAutoPrintOverride(false);
+      setIsReceiptOpen(false);
+      setSyncToastMessage(`✅ Nota ${newTrx.receipt_number} tersimpan (Tanpa Cetak)`);
+      setTimeout(() => setSyncToastMessage(null), 3000);
+      setTimeout(() => {
+        const searchEl = document.getElementById('barcode-search-input') as HTMLInputElement | null;
+        searchEl?.focus();
+      }, 60);
+    } else {
+      setReceiptAutoPrintOverride(paymentData.should_print === true ? true : undefined);
+      setIsReceiptOpen(true);
+    }
     syncService.getPendingCount().then(setPendingSyncCount).catch(() => {});
 
     // Notify Customer Facing Display of transaction completion
@@ -2329,7 +2364,8 @@ export const App: React.FC = () => {
   const handleDirectPayment = async (
     method: 'CASH' | 'QRIS' | 'DEBIT' | 'TRANSFER' | 'SALDO',
     cashGiven?: number,
-    customDate?: string
+    customDate?: string,
+    shouldPrint?: boolean
   ) => {
     if (cartItems.length === 0 || isPaymentProcessingRef.current) return;
     if (memberBlockedInfo) {
@@ -2366,7 +2402,8 @@ export const App: React.FC = () => {
       payment_method: method,
       cash_given: finalCash,
       change_returned: change,
-      custom_created_at: customDate
+      custom_created_at: customDate,
+      should_print: shouldPrint
     });
   };
 
@@ -3181,6 +3218,7 @@ export const App: React.FC = () => {
           totalItemCount={totalItemCount}
           onAddToCart={(prod, qty) => addToCart(prod, qty || 1)}
           onUpdateQty={updateCartQty}
+          onChangeUnit={changeItemUnit}
           onRemoveItem={removeCartItem}
           onClearCart={clearCart}
           onBarcodeScan={handleBarcodeScan}
@@ -3228,12 +3266,18 @@ export const App: React.FC = () => {
           isOpen={isReceiptOpen}
           onClose={() => {
             setIsReceiptOpen(false);
+            setReceiptAutoPrintOverride(undefined);
             if (cartItems.length === 0) {
               clearCart();
               window.dispatchEvent(new CustomEvent('ketoko_new_transaction'));
             }
+            setTimeout(() => {
+              const searchEl = document.getElementById('barcode-search-input') as HTMLInputElement | null;
+              searchEl?.focus();
+            }, 60);
           }}
           transaction={activeReceipt}
+          autoPrintOverride={receiptAutoPrintOverride}
           onOpenPrinterSettings={() => setIsPrinterSettingsOpen(true)}
           onOpenInvoice={(trx) => setSelectedInvoiceTrx(trx)}
         />

@@ -15,11 +15,11 @@ function resolveCanvasWidthDots(config: PrinterConfig): number {
   const is80 = config.paperWidth === '80mm';
   const mm = Number(config.printableWidthMm) || 0;
   if (is80) {
-    if (mm > 0 && mm <= 68) return 512; // 64mm / 76mm aman rapat
-    return 576; // Standar penuh 80mm thermal (72mm printhead = 576 dots @ 203 DPI)
+    if (mm > 0 && mm < 64) return 512;
+    return 576; // Lebar penuh 80mm thermal (576 dots @ 203 DPI)
   }
-  if (mm > 0 && mm <= 42) return 352;
-  return 384; // Standar penuh 58mm thermal (48mm printhead = 384 dots @ 203 DPI)
+  if (mm > 0 && mm < 42) return 352;
+  return 384; // Lebar penuh 58mm thermal (384 dots @ 203 DPI)
 }
 
 function loadImageSafe(src: string): Promise<HTMLImageElement | null> {
@@ -186,7 +186,7 @@ export async function buildReceiptRasterEscpos(
   const W = resolveCanvasWidthDots(config);
   const is80 = config.paperWidth === '80mm';
   const style = config.receiptStyle || 'classic';
-  const pad = is80 ? 14 : 8;
+  const pad = is80 ? 4 : 2;
   const contentW = W - pad * 2;
   const cx = Math.round(W / 2);
 
@@ -281,13 +281,13 @@ export async function buildReceiptRasterEscpos(
     // =========================================================================
     if (style === 'classic') {
       const up = (s: string) => String(s ?? '').toUpperCase();
-      const fTitle = `bold ${is80 ? 27 : 21}px ${mono}`;
-      const fSub = `bold ${is80 ? 19 : 15}px ${mono}`;
-      const fBody = `bold ${is80 ? 21 : 16}px ${mono}`;
-      const fSmall = `bold ${is80 ? 19 : 15}px ${mono}`;
-      const fTotal = `bold ${is80 ? 25 : 19}px ${mono}`;
-      const lhBody = is80 ? 28 : 22;
-      const lhSmall = is80 ? 25 : 20;
+      const fTitle = `900 ${is80 ? 33 : 25}px ${mono}`;
+      const fSub = `bold ${is80 ? 23 : 18}px ${mono}`;
+      const fBody = `900 ${is80 ? 25 : 19}px ${mono}`;
+      const fSmall = `bold ${is80 ? 22 : 17}px ${mono}`;
+      const fTotal = `900 ${is80 ? 30 : 23}px ${mono}`;
+      const lhBody = is80 ? 33 : 25;
+      const lhSmall = is80 ? 28 : 22;
 
       drawLogoIfPresent(is80 ? 220 : 160, is80 ? 100 : 76);
 
@@ -340,13 +340,14 @@ export async function buildReceiptRasterEscpos(
 
       for (let i = 0; i < transaction.items.length; i++) {
         const it = transaction.items[i];
+        const unitLabel = up((it.unit || 'PCS').trim());
         ctx.font = fBody;
         for (const l of wrapCanvasText(ctx, `${i + 1}. ${up(it.product_name)}`, contentW)) {
           ctx.fillText(l, pad, y);
           y += lhBody - 2;
         }
-        const qtyStr = `${it.qty} X ${up(formatRupiah(it.price_applied))}${it.is_wholesale ? ' [G]' : ''}`;
-        drawLR(qtyStr, up(formatRupiah(it.subtotal_item)), fSmall, fBody, lhBody, is80 ? 18 : 12);
+        const qtyStr = `${it.qty} ${unitLabel} X ${up(formatRupiah(it.price_applied))}${it.is_wholesale ? ' [G]' : ''}`;
+        drawLR(qtyStr, up(formatRupiah(it.subtotal_item)), fSmall, fBody, lhBody, is80 ? 10 : 6);
         y += 4;
       }
 
@@ -419,15 +420,15 @@ export async function buildReceiptRasterEscpos(
     // 2. MODERN BERSIH (CAFE & BOUTIQUE - BLACK PILL, DARK TOTAL BAR, QR CODE)
     // =========================================================================
     if (style === 'modern') {
-      const fTitle = `900 ${is80 ? 30 : 22}px ${sans}`;
-      const fSub = `600 ${is80 ? 20 : 15}px ${sans}`;
-      const fMeta = `600 ${is80 ? 19 : 15}px ${mono}`;
-      const fItemName = `800 ${is80 ? 22 : 17}px ${sans}`;
-      const fItemPrice = `800 ${is80 ? 22 : 17}px ${mono}`;
-      const fItemSub = `600 ${is80 ? 19 : 15}px ${mono}`;
-      const fTotalLabel = `900 ${is80 ? 24 : 18}px ${sans}`;
-      const fTotalVal = `900 ${is80 ? 28 : 21}px ${mono}`;
-      const lh = is80 ? 28 : 22;
+      const fTitle = `900 ${is80 ? 36 : 26}px ${sans}`;
+      const fSub = `700 ${is80 ? 23 : 18}px ${sans}`;
+      const fMeta = `700 ${is80 ? 22 : 17}px ${mono}`;
+      const fItemName = `900 ${is80 ? 26 : 20}px ${sans}`;
+      const fItemPrice = `900 ${is80 ? 26 : 20}px ${mono}`;
+      const fItemSub = `700 ${is80 ? 22 : 17}px ${mono}`;
+      const fTotalLabel = `900 ${is80 ? 27 : 20}px ${sans}`;
+      const fTotalVal = `900 ${is80 ? 32 : 24}px ${mono}`;
+      const lh = is80 ? 33 : 25;
 
       drawLogoIfPresent(is80 ? 240 : 170, is80 ? 110 : 80);
 
@@ -496,11 +497,12 @@ export async function buildReceiptRasterEscpos(
       drawDashedLine(ctx, pad, W - pad, y);
       y += 12;
 
-      // Items (Modern 2-line format)
+      // Items (Modern 2-line format + Satuan tercetak jelas)
       for (const it of transaction.items) {
+        const unitLabel = (it.unit || 'Pcs').trim();
         drawLR(it.product_name, formatRupiah(it.subtotal_item), fItemName, fItemPrice, lh);
         ctx.font = fItemSub;
-        ctx.fillText(`${it.qty}x @ ${formatRupiah(it.price_applied)}${it.is_wholesale ? ' (Grosir)' : ''}`, pad, y);
+        ctx.fillText(`${it.qty} ${unitLabel} x @ ${formatRupiah(it.price_applied)}${it.is_wholesale ? ' (Grosir)' : ''}`, pad, y);
         y += lh + 4;
       }
 
@@ -592,13 +594,13 @@ export async function buildReceiptRasterEscpos(
     // 3. DETAIL RINCI (GROSIR & FAKTUR - TABEL BERGARIS & TANDA TANGAN)
     // =========================================================================
     if (style === 'detailed') {
-      const fTitle = `900 ${is80 ? 26 : 20}px ${sans}`;
-      const fSub = `600 ${is80 ? 19 : 15}px ${sans}`;
-      const fMeta = `700 ${is80 ? 18 : 14}px ${mono}`;
-      const fBold = `800 ${is80 ? 20 : 15}px ${sans}`;
-      const fMonoBold = `800 ${is80 ? 20 : 15}px ${mono}`;
-      const fTotal = `900 ${is80 ? 24 : 18}px ${mono}`;
-      const lh = is80 ? 26 : 21;
+      const fTitle = `900 ${is80 ? 32 : 24}px ${sans}`;
+      const fSub = `700 ${is80 ? 22 : 17}px ${sans}`;
+      const fMeta = `700 ${is80 ? 21 : 16}px ${mono}`;
+      const fBold = `900 ${is80 ? 24 : 18}px ${sans}`;
+      const fMonoBold = `900 ${is80 ? 24 : 18}px ${mono}`;
+      const fTotal = `900 ${is80 ? 29 : 22}px ${mono}`;
+      const lh = is80 ? 31 : 24;
 
       drawLogoIfPresent(is80 ? 220 : 160, is80 ? 96 : 72);
 
@@ -670,17 +672,18 @@ export async function buildReceiptRasterEscpos(
 
       for (let i = 0; i < transaction.items.length; i++) {
         const it = transaction.items[i];
+        const unitLabel = (it.unit || 'Pcs').trim();
         ctx.font = fBold;
-        for (const l of wrapCanvasText(ctx, `${i + 1}. ${it.product_name}`, contentW - 20)) {
-          ctx.fillText(l, pad + 10, y);
+        for (const l of wrapCanvasText(ctx, `${i + 1}. ${it.product_name}`, contentW - 16)) {
+          ctx.fillText(l, pad + 8, y);
           y += lh - 2;
         }
         ctx.font = fMeta;
         ctx.textAlign = 'left';
-        ctx.fillText(`${it.qty} x @ ${formatRupiah(it.price_applied)}${it.is_wholesale ? ' [G]' : ''}`, pad + 18, y);
+        ctx.fillText(`${it.qty} ${unitLabel} x @ ${formatRupiah(it.price_applied)}${it.is_wholesale ? ' [G]' : ''}`, pad + 12, y);
         ctx.font = fMonoBold;
         ctx.textAlign = 'right';
-        ctx.fillText(formatRupiah(it.subtotal_item), W - pad - 10, y);
+        ctx.fillText(formatRupiah(it.subtotal_item), W - pad - 8, y);
         ctx.textAlign = 'left';
         y += lh;
         if (i < transaction.items.length - 1) {
@@ -772,11 +775,11 @@ export async function buildReceiptRasterEscpos(
     // =========================================================================
     // 4. KOMPAK HEMAT (ECO FAST-FOOD - ULTRA RAPAT 1 BARIS PER ITEM)
     // =========================================================================
-    const fHead = `900 ${is80 ? 24 : 18}px ${mono}`;
-    const fMeta = `700 ${is80 ? 18 : 14}px ${mono}`;
-    const fRow = `700 ${is80 ? 20 : 15}px ${mono}`;
-    const fTot = `900 ${is80 ? 24 : 18}px ${mono}`;
-    const lh = is80 ? 24 : 19;
+    const fHead = `900 ${is80 ? 29 : 22}px ${mono}`;
+    const fMeta = `700 ${is80 ? 21 : 16}px ${mono}`;
+    const fRow = `800 ${is80 ? 24 : 18}px ${mono}`;
+    const fTot = `900 ${is80 ? 29 : 22}px ${mono}`;
+    const lh = is80 ? 29 : 23;
 
     drawLogoIfPresent(is80 ? 160 : 120, is80 ? 72 : 54);
     drawCenteredWrapped(`* ${storeTitle.toUpperCase()} *`, fHead, is80 ? 28 : 22);
@@ -808,7 +811,8 @@ export async function buildReceiptRasterEscpos(
     y += 10;
 
     for (const it of transaction.items) {
-      drawLR(`${it.qty}x ${it.product_name}`, formatRupiah(it.subtotal_item), fRow, fRow, lh);
+      const unitLabel = (it.unit || 'Pcs').trim();
+      drawLR(`${it.qty} ${unitLabel} ${it.product_name}`, formatRupiah(it.subtotal_item), fRow, fRow, lh);
     }
 
     drawDashedLine(ctx, pad, W - pad, y + 2);
@@ -896,7 +900,7 @@ export async function buildReceiptRasterEscpos(
         for (let bit = 0; bit < 8; bit++) {
           const idx = (y * W + (baseX + bit)) * 4;
           const lum = 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
-          if (lum < 170) {
+          if (lum < 185) {
             byte |= 0x80 >> bit;
           }
         }

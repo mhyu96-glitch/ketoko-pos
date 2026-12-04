@@ -411,6 +411,9 @@ function initCentralDatabase(dataDir) {
     if (!prodCols.includes('store_id')) {
       sqliteDb.exec("ALTER TABLE products ADD COLUMN store_id TEXT DEFAULT '';");
     }
+    if (!prodCols.includes('unit_conversions_json')) {
+      sqliteDb.exec("ALTER TABLE products ADD COLUMN unit_conversions_json TEXT;");
+    }
   } catch {}
 
   // Tabel Transaksi Penjualan Terpusat
@@ -947,10 +950,18 @@ function handleHttpRequest(req, res) {
     } else {
       products = sqliteDb.prepare('SELECT * FROM products ORDER BY name ASC').all();
     }
+    const parsedProducts = products.map((p) => {
+      if (p.unit_conversions_json) {
+        try {
+          return { ...p, unit_conversions: JSON.parse(p.unit_conversions_json) };
+        } catch {}
+      }
+      return p;
+    });
     return sendJson(200, {
       status: 'success',
-      count: products.length,
-      data: products
+      count: parsedProducts.length,
+      data: parsedProducts
     });
   }
 
@@ -976,13 +987,20 @@ function handleHttpRequest(req, res) {
       const rack_location = product.rack_location !== undefined ? product.rack_location : (existing ? existing.rack_location : '');
       const min_stock_alert = product.min_stock_alert !== undefined ? Number(product.min_stock_alert) : (existing ? existing.min_stock_alert : 5);
       const image_url = product.image_url !== undefined ? product.image_url : (existing ? existing.image_url : '');
+      const store_id = product.store_id !== undefined ? product.store_id : (existing ? existing.store_id : '');
+      const unit_conversions_json =
+        product.unit_conversions !== undefined
+          ? (Array.isArray(product.unit_conversions) && product.unit_conversions.length > 0
+              ? JSON.stringify(product.unit_conversions)
+              : null)
+          : (existing ? existing.unit_conversions_json || null : null);
       const updated_at = product.updated_at || new Date().toISOString();
 
       const stmt = sqliteDb.prepare(`
         INSERT OR REPLACE INTO products (
           id, barcode, name, category, buy_price, retail_price, 
-          wholesale_price, min_wholesale_qty, stock, unit, rack_location, min_stock_alert, image_url, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          wholesale_price, min_wholesale_qty, stock, unit, rack_location, min_stock_alert, image_url, updated_at, store_id, unit_conversions_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       stmt.run(
@@ -999,12 +1017,17 @@ function handleHttpRequest(req, res) {
         rack_location,
         min_stock_alert,
         image_url,
-        updated_at
+        updated_at,
+        store_id,
+        unit_conversions_json
       );
 
       const saved = sqliteDb.prepare('SELECT * FROM products WHERE id = ?').get(id);
+      let parsedConvs;
+      try { if (saved && saved.unit_conversions_json) parsedConvs = JSON.parse(saved.unit_conversions_json); } catch {}
       const broadcastProd = {
         ...saved,
+        unit_conversions: parsedConvs,
         store_id: product.store_id || (saved && saved.store_id) || undefined
       };
 
@@ -1121,7 +1144,8 @@ function handleHttpRequest(req, res) {
         for (const item of (trx.items || [])) {
           const prodId = item.product_id || item.id;
           if (prodId) {
-            qtyByProdId.set(prodId, (qtyByProdId.get(prodId) || 0) + (Number(item.qty) || 1));
+            const factor = Math.max(1, Number(item.unit_factor) || 1);
+            qtyByProdId.set(prodId, (qtyByProdId.get(prodId) || 0) + (Number(item.qty) || 1) * factor);
           }
         }
 
@@ -1262,7 +1286,7 @@ function handleHttpRequest(req, res) {
 
             for (const item of items) {
               const prodId = item.product_id || item.id;
-              const qty = Number(item.qty) || 0;
+              const qty = (Number(item.qty) || 0) * Math.max(1, Number(item.unit_factor) || 1);
               if (prodId && qty > 0) {
                 updateStockStmt.run(qty, now, prodId);
                 const current = getStockStmt.get(prodId);
@@ -1594,7 +1618,8 @@ function handleHttpRequest(req, res) {
               for (const item of trx.items) {
                 const prodId = item.product_id || item.id;
                 if (prodId) {
-                  updateStockStmt.run(Number(item.qty) || 1, trx.created_at, prodId);
+                  const factor = Math.max(1, Number(item.unit_factor) || 1);
+                  updateStockStmt.run((Number(item.qty) || 1) * factor, trx.created_at, prodId);
                   affectedProdIds.add(prodId);
                 }
               }
