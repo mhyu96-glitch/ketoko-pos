@@ -572,14 +572,7 @@ export function preserveCustomerSecurityMetadata(
  */
 export function normalizeStoreId(storeId?: string | null): string {
   const trimmed = String(storeId || '').trim();
-  if (!trimmed) return 'store-01';
-  const lower = trimmed.toLowerCase();
-  if (lower === 'raffasya' || lower === 'tokoraffasya') return 'store-raffasya';
-  if (lower === 'evsagrosir' || lower === 'evsa') return 'store-evsagrosir';
-  if (lower === 'koperasimsl' || lower === 'koperasi') return 'store-koperasimsl';
-  if (lower === 'koperasimsl-cabang' || lower === 'koperasi-mill') return 'store-koperasimsl-cabang';
-  if (lower === 'tumbuhmakmur') return 'store-01';
-  return trimmed;
+  return trimmed || 'store-01';
 }
 
 /**
@@ -623,12 +616,11 @@ export function getStoreDisplayName(storeId?: string | null, fallbackName?: stri
   if (normalized === 'store-koperasimsl') return 'Koperasi Karyawan PT. MSL (Toko Utama)';
   if (normalized === 'store-koperasimsl-cabang') return 'Koperasi Karyawan PT. MSL (Cabang Mill)';
   if (normalized === 'store-evsagrosir') return 'TOKO EVSA GROSIR (Kota Bangun)';
-  if (normalized === 'store-raffasya') return 'TOKO RAFFASYA';
   return normalized;
 }
 
 /**
- * Mendapatkan ID Cluster Bisnis untuk isolasi toko (misal Koperasi MSL vs Tumbuh Makmur vs Evsa Grosir vs Raffasya).
+ * Mendapatkan ID Cluster Bisnis untuk isolasi toko (misal Koperasi MSL vs Tumbuh Makmur vs Evsa Grosir).
  */
 export function getStoreClusterId(storeId?: string | null): string {
   const normalized = normalizeStoreId(storeId);
@@ -638,11 +630,12 @@ export function getStoreClusterId(storeId?: string | null): string {
   if (normalized === 'store-borneoetam') {
     return 'cluster-borneoetam';
   }
-  if (normalized === 'store-evsagrosir') {
-    return 'cluster-evsagrosir';
-  }
-  if (normalized === 'store-raffasya') {
-    return 'cluster-raffasya';
+  // Kedua toko EVSA (Grosir + Market) berbagi satu cluster supaya transaksi,
+  // pelanggan, dan stok tersambung antar keduanya — sama seperti Koperasi
+  // (store-koperasimsl + cabang Mill berbagi 'cluster-koperasi-msl').
+  // Ini yang membuat Dashboard Gabungan EVSA bisa membaca kedua toko.
+  if (normalized === 'store-evsagrosir' || normalized === 'store-evsamarket') {
+    return 'cluster-evsa';
   }
   if (normalized === 'store-01') {
     return 'cluster-tumbuhmakmur';
